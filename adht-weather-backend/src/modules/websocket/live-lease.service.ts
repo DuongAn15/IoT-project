@@ -40,6 +40,7 @@ export class LiveLeaseService implements OnModuleDestroy {
     this.pruneDeviceInMemory(id, now);
     const map = this.leasesByDevice.get(id) ?? new Map<string, number>();
     const prevCount = map.size;
+    const isRenewal = map.has(viewerId);
     map.set(viewerId, now + ttlSec * 1000);
     this.leasesByDevice.set(id, map);
 
@@ -48,11 +49,11 @@ export class LiveLeaseService implements OnModuleDestroy {
     this.viewerDevices.set(viewerId, viewerSet);
 
     let activeCount = map.size;
-    let shouldNotify = prevCount === 0 && activeCount > 0;
+    let shouldNotify = prevCount === 0 || isRenewal;
     if (typeof this.supabaseService?.acquireLiveLease === 'function') {
       try {
         activeCount = await this.supabaseService.acquireLiveLease(id, viewerId, ttlSec);
-        shouldNotify = activeCount === 1;
+        shouldNotify = activeCount > 0 && (activeCount === 1 || isRenewal);
       } catch (error) {
         this.logger.warn(`Failed to persist live lease for ${id}: ${String(error)}`);
       }
@@ -88,15 +89,17 @@ export class LiveLeaseService implements OnModuleDestroy {
     }
 
     let remaining = this.leasesByDevice.get(id)?.size ?? 0;
+    let countConfirmed = true;
     if (typeof this.supabaseService?.releaseLiveLease === 'function') {
       try {
         remaining = await this.supabaseService.releaseLiveLease(id, viewerId);
       } catch (error) {
+        countConfirmed = false;
         this.logger.warn(`Failed to release live lease for ${id}: ${String(error)}`);
       }
     }
 
-    if (prevCount > 0 && remaining === 0) {
+    if (prevCount > 0 && remaining === 0 && countConfirmed) {
       await this.notifyDevice(id, false, 0);
     }
     return remaining;
@@ -122,20 +125,31 @@ export class LiveLeaseService implements OnModuleDestroy {
       const afterSize = this.leasesByDevice.get(deviceId)?.size ?? 0;
       if (prevSize > 0 && afterSize === 0) {
         let sharedActive = 0;
+        let countConfirmed = true;
         if (typeof this.supabaseService?.countActiveLiveLeases === 'function') {
           try {
             sharedActive = await this.supabaseService.countActiveLiveLeases(deviceId);
           } catch (error) {
+            countConfirmed = false;
             this.logger.warn(`Failed to check shared live leases for ${deviceId}: ${String(error)}`);
           }
         }
-        if (sharedActive === 0) {
+        if (sharedActive === 0 && countConfirmed) {
           deactivated.push(deviceId);
           await this.notifyDevice(deviceId, false, 0);
         }
       }
     }
     return deactivated;
+  }
+
+  async republishActiveLeases(): Promise<void> {
+    for (const [deviceId, viewers] of this.leasesByDevice) {
+      this.pruneDeviceInMemory(deviceId, Date.now());
+      if (viewers.size > 0) {
+        await this.notifyDevice(deviceId, true, LiveLeaseService.DEFAULT_TTL_SEC);
+      }
+    }
   }
 
   private pruneDeviceInMemory(deviceId: string, now: number): void {

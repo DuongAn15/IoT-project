@@ -119,7 +119,25 @@ class WeatherDashboardNotifier extends AsyncNotifier<WeatherDashboardState> {
 
     if (requestId == _activeRequestId &&
         ref.read(selectedDeviceIdProvider) == targetDeviceId) {
-      state = next;
+      final previous = state.valueOrNull;
+      final fetched = next.valueOrNull;
+      if (previous != null &&
+          fetched != null &&
+          previous.current.timestamp.isAfter(fetched.current.timestamp)) {
+        state = AsyncValue.data(
+          fetched.copyWith(
+            current: previous.current,
+            isOffline: previous.isOffline,
+            lastUpdated: previous.lastUpdated,
+            stationOnline: previous.stationOnline ?? fetched.stationOnline,
+            dhtFault: previous.stationOnline != null
+                ? previous.dhtFault
+                : fetched.dhtFault,
+          ),
+        );
+      } else {
+        state = next;
+      }
     }
   }
 

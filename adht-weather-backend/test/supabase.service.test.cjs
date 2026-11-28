@@ -30,6 +30,16 @@ const row = {
   wind_speed: 5, created_at: '2026-11-04T00:30:00.000Z',
 };
 
+test('live lease RPC failures are not reported as zero active viewers', async () => {
+  const { service } = setup([]);
+  service.client.rpc = async () => ({ data: null, error: { code: '08006' } });
+  await assert.rejects(service.countActiveLiveLeases('station1'), /Unable to count live leases/);
+  await assert.rejects(service.releaseLiveLease('station1', 'viewer1'), /Unable to release live lease/);
+  service.client.rpc = async () => ({ data: 0, error: null });
+  assert.equal(await service.countActiveLiveLeases('station1'), 0);
+  assert.equal(await service.releaseLiveLease('station1', 'viewer1'), 0);
+});
+
 test('save maps only existing columns and accepts optional recorded_at', async () => {
   const { service, calls } = setup([{ error: null }]);
   assert.equal(await service.saveTelemetry({ ...measurement, rain_daily: 15, recorded_at: row.created_at }), true);

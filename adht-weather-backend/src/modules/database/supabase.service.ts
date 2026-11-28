@@ -164,38 +164,40 @@ export class SupabaseService {
     sensorOk?: boolean;
     dhtFault?: boolean;
     observedAt?: string;
-  }): Promise<{ applied: boolean; reason?: string }> {
+  }): Promise<{ applied: boolean; reason?: string; availability?: { sensor_ok?: boolean; dht_fault?: boolean } }> {
     const { data, error } = await this.client.rpc('upsert_station_availability', {
       p_device: args.deviceId,
       p_deployment: args.deploymentId ?? null,
       p_boot_id: args.bootId ?? null,
       p_status_seq: args.statusSeq ?? null,
       p_status: args.status,
-      p_sensor_ok: args.sensorOk ?? true,
-      p_dht_fault: args.dhtFault ?? false,
+      p_sensor_ok: args.sensorOk ?? null,
+      p_dht_fault: args.dhtFault ?? null,
       p_observed_at: args.observedAt ?? null,
     });
     if (error) {
       this.logger.warn(`Failed to upsert station availability: ${this.describeError(error)}`);
-      return { applied: true };
+      return { applied: false, reason: 'rpc_error' };
     }
-    return (data as { applied: boolean; reason?: string }) ?? { applied: true };
+    return (data as { applied: boolean; reason?: string; availability?: { sensor_ok?: boolean; dht_fault?: boolean } }) ?? { applied: true };
   }
 
   async getStationAvailability(deviceId: string): Promise<{
     status: 'online' | 'offline';
+    boot_id?: string;
     sensor_ok: boolean;
     dht_fault: boolean;
     last_seen_at?: string;
   } | null> {
     const { data, error } = await this.client
       .from('station_availability')
-      .select('status, sensor_ok, dht_fault, last_seen_at')
+      .select('status, boot_id, sensor_ok, dht_fault, last_seen_at')
       .eq('device_id', deviceId)
       .maybeSingle();
     if (error || !data) return null;
     return data as {
       status: 'online' | 'offline';
+      boot_id?: string;
       sensor_ok: boolean;
       dht_fault: boolean;
       last_seen_at?: string;
@@ -208,15 +210,17 @@ export class SupabaseService {
     });
     if (error) {
       this.logger.warn(`Failed to count live leases: ${this.describeError(error)}`);
-      return 0;
+      throw new Error('Unable to count live leases');
     }
-    return typeof data === 'number' ? data : 0;
+    if (typeof data !== 'number') throw new Error('Invalid live lease count');
+    return data;
   }
 
-  async releaseAlertDelivery(deviceId: string, alertType: string): Promise<void> {
+  async releaseAlertDelivery(deviceId: string, alertType: string, claimToken: string): Promise<void> {
     const { error } = await this.client.rpc('release_alert_delivery', {
       p_device: deviceId,
       p_alert_type: alertType,
+      p_claim_token: claimToken,
     });
     if (error) {
       this.logger.warn(`Failed to release alert delivery: ${this.describeError(error)}`);
@@ -243,9 +247,10 @@ export class SupabaseService {
     });
     if (error) {
       this.logger.warn(`Failed to release live lease: ${this.describeError(error)}`);
-      return 0;
+      throw new Error('Unable to release live lease');
     }
-    return typeof data === 'number' ? data : 0;
+    if (typeof data !== 'number') throw new Error('Invalid live lease count');
+    return data;
   }
 
   async claimAlertDelivery(args: {
@@ -254,6 +259,7 @@ export class SupabaseService {
     active: boolean;
     cooldownSec?: number;
     eventId?: string;
+    claimToken?: string;
   }): Promise<boolean> {
     const { data, error } = await this.client.rpc('claim_alert_delivery', {
       p_device: args.deviceId,
@@ -261,6 +267,7 @@ export class SupabaseService {
       p_active: args.active,
       p_cooldown_sec: args.cooldownSec ?? 300,
       p_event_id: args.eventId ?? null,
+      p_claim_token: args.claimToken ?? null,
     });
     if (error) {
       this.logger.warn(`Failed to claim alert delivery: ${this.describeError(error)}`);

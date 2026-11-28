@@ -405,6 +405,80 @@ void main() {
     expect(weeklyCalls, 2);
     expect(refreshAllCalls, 0);
   });
+
+  test('refresh does not overwrite newer live WebSocket telemetry with older REST data', () async {
+    var fetchCount = 0;
+    Completer<WeatherCurrentModel>? refreshCompleter;
+    final repo = _DelayedFakeRepo('adht_weather_01', () {
+      fetchCount++;
+      if (fetchCount == 1) {
+        return Future.value(
+          WeatherCurrentModel(
+            stationId: 'adht_weather_01',
+            stationName: 'Trạm 01',
+            timestamp: DateTime.now().subtract(const Duration(minutes: 2)),
+            temperature: 25.0,
+            humidity: 70.0,
+            rainfall: 0.0,
+            windSpeed: 1.5,
+            isOnline: true,
+          ),
+        );
+      }
+      refreshCompleter = Completer<WeatherCurrentModel>();
+      return refreshCompleter!.future;
+    });
+
+    final container = ProviderContainer(
+      overrides: [
+        liveSocketEnabledProvider.overrideWithValue(false),
+        selectedDeviceIdProvider.overrideWith((ref) => 'adht_weather_01'),
+        weatherRepositoryProvider.overrideWithValue(repo),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await container.read(weatherDashboardProvider.future);
+
+    // Start refresh (REST in flight)
+    final refreshFuture = container
+        .read(weatherDashboardProvider.notifier)
+        .refresh();
+    await Future<void>.delayed(Duration.zero);
+
+    // Newer WebSocket telemetry arrives before REST completes
+    container.read(weatherDashboardProvider.notifier).applyLiveTelemetry({
+      'device_id': 'adht_weather_01',
+      'temp': 33.3,
+      'humi': 65.0,
+      'rain_rate': 0.0,
+      'wind_speed': 2.4,
+    });
+    expect(
+      container.read(weatherDashboardProvider).value?.current.temperature,
+      33.3,
+    );
+
+    // Older REST response completes -> live temperature must NOT regress
+    refreshCompleter!.complete(
+      WeatherCurrentModel(
+        stationId: 'adht_weather_01',
+        stationName: 'Trạm 01',
+        timestamp: DateTime.now().subtract(const Duration(minutes: 1)),
+        temperature: 26.0,
+        humidity: 72.0,
+        rainfall: 0.0,
+        windSpeed: 1.0,
+        isOnline: true,
+      ),
+    );
+    await refreshFuture;
+
+    expect(
+      container.read(weatherDashboardProvider).value?.current.temperature,
+      33.3,
+    );
+  });
 }
 
 class _CountingFakeRepo implements WeatherRepository {

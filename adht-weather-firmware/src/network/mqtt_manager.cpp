@@ -145,6 +145,10 @@ void MqttManager::publishTelemetry(const WeatherData &data, int rssi) {
     doc["device_id"] = DEVICE_ID;
     doc["boot_id"] = bootId;
     doc["sequence"] = telemetrySequence;
+    time_t nowEpoch = time(nullptr);
+    if (nowEpoch >= 1700000000L) {
+        doc["timestamp"] = static_cast<int64_t>(nowEpoch);
+    }
     char sampleId[64];
     snprintf(sampleId, sizeof(sampleId), "%s:%s:%lu",
              DEVICE_ID, bootId, static_cast<unsigned long>(telemetrySequence));
@@ -462,6 +466,12 @@ void MqttManager::publishDeviceStatus(bool sensorOk, bool dhtFault) {
     doc["sensor_ok"] = sensorOk;
     doc["dht_fault"] = dhtFault;
     doc["ip"] = WiFi.localIP().toString();
+    time_t nowEpoch = time(nullptr);
+    if (nowEpoch >= 1700000000L) {
+        char observedAt[24];
+        formatIsoUtc(static_cast<int64_t>(nowEpoch), observedAt, sizeof(observedAt));
+        doc["observed_at"] = observedAt;
+    }
 
     char buf[256];
     serializeJson(doc, buf, sizeof(buf));

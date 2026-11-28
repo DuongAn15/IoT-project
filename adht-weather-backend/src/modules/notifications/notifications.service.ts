@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable, Logger, OnModuleDestroy, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { randomUUID } from 'crypto';
 import { App, cert, deleteApp, getApps, initializeApp, ServiceAccount } from 'firebase-admin/app';
 import { getMessaging, Messaging } from 'firebase-admin/messaging';
 import type { AppConfig } from '../../config/configuration.interface';
@@ -166,7 +167,19 @@ export class NotificationsService implements OnModuleDestroy {
 
     if (eventType === 'SENSOR_FAULT' || eventType === 'SENSOR_RECOVERED') {
       const isFault = eventType === 'SENSOR_FAULT' && active;
+      let availability = context?.currentAvailability;
+      if (!availability && typeof this.supabaseService?.getStationAvailability === 'function') {
+        const row = await this.supabaseService.getStationAvailability(deviceId);
+        if (row) {
+          availability = { bootId: row.boot_id, sensorOk: row.sensor_ok, dhtFault: row.dht_fault };
+        }
+      }
+      const eventBootId = typeof event?.boot_id === 'string' ? event.boot_id.trim() : '';
+      if (availability?.bootId && eventBootId && eventBootId !== availability.bootId) return;
+
       if (!isFault) {
+        // Replayed recovery events must not clear an active fault (including after backend restart).
+        if (!availability || availability.sensorOk === false || availability.dhtFault === true) return;
         this.alerts.delete(`${deviceId}:SENSOR_FAULT`);
         if (typeof this.supabaseService?.claimAlertDelivery === 'function') {
           await this.supabaseService.claimAlertDelivery({
@@ -178,19 +191,7 @@ export class NotificationsService implements OnModuleDestroy {
         }
         return;
       }
-
-      let availability = context?.currentAvailability;
-      if (!availability && typeof this.supabaseService?.getStationAvailability === 'function') {
-        const row = await this.supabaseService.getStationAvailability(deviceId);
-        if (row) {
-          availability = { sensorOk: row.sensor_ok, dhtFault: row.dht_fault };
-        }
-      }
       if (availability) {
-        const eventBootId = typeof event?.boot_id === 'string' ? event.boot_id.trim() : '';
-        if (availability.bootId && eventBootId && eventBootId !== availability.bootId) {
-          return;
-        }
         if (availability.sensorOk !== false && availability.dhtFault !== true) {
           return;
         }
@@ -236,6 +237,7 @@ export class NotificationsService implements OnModuleDestroy {
     const state = this.alerts.get(key);
     if (state?.inFlight || (state?.sentAt !== undefined && Date.now() - state.sentAt < ALERT_COOLDOWN_MS)) return;
 
+    const claimToken = randomUUID();
     if (typeof this.supabaseService?.claimAlertDelivery === 'function') {
       const claimed = await this.supabaseService.claimAlertDelivery({
         deviceId,
@@ -243,6 +245,7 @@ export class NotificationsService implements OnModuleDestroy {
         active: true,
         cooldownSec: Math.floor(ALERT_COOLDOWN_MS / 1000),
         eventId,
+        claimToken,
       });
       if (!claimed) return;
     }
@@ -264,7 +267,7 @@ export class NotificationsService implements OnModuleDestroy {
       this.alerts.delete(key);
       if (typeof this.supabaseService?.releaseAlertDelivery === 'function') {
         try {
-          await this.supabaseService.releaseAlertDelivery(deviceId, alert.type);
+          await this.supabaseService.releaseAlertDelivery(deviceId, alert.type, claimToken);
         } catch {
           // Ignore rollback error; must not fail telemetry ingestion.
         }

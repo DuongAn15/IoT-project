@@ -35,12 +35,15 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
   private static readonly MAX_CONCURRENCY = 4;
   private static readonly MAX_DEDUP_KEYS = 1000;
   private static readonly MAX_V2_DEDUP_KEYS = 2000;
+  private static readonly MAX_TELEMETRY_ALERT_AGE_MS = 120_000;
+  private static readonly MAX_TELEMETRY_FUTURE_SKEW_MS = 60_000;
 
   private readonly logger = new Logger(MqttService.name);
   private client?: MqttClient;
   public isConnected = false;
 
   private readonly messageQueue: QueuedMqttMessage[] = [];
+  private readonly activeDeviceWorkers = new Set<string>();
   private activeWorkers = 0;
   private readonly seenSamples = new Set<string>();
   private readonly seenOrder: string[] = [];
@@ -55,6 +58,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     dhtFault?: boolean;
   }>();
   private readonly latestObservedMsByDevice = new Map<string, number>();
+  private readonly latestTelemetrySeqByDevice = new Map<string, { bootId: string; sequence: number }>();
 
   constructor(
     private readonly config: ConfigService,
@@ -104,6 +108,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
           }
           this.logger.log('Subscribed to telemetry (v1/v2), ACK, and status topics');
           this.brokerConnectHandler?.();
+          void this.liveLeaseService?.republishActiveLeases();
         },
       );
     });
@@ -142,16 +147,27 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     return true;
   }
 
+  private extractDeviceQueueKey(topic: string): string {
+    const match = /^adht\/weather\/([^/]+)\/(?:telemetry|status|events|ack)(?:\/log)?$/.exec(topic);
+    return match ? `dev:${match[1]}` : `topic:${topic}`;
+  }
+
   private drainQueue(): void {
     while (this.activeWorkers < MqttService.MAX_CONCURRENCY && this.messageQueue.length > 0) {
-      const next = this.messageQueue.shift();
-      if (!next) break;
+      const idx = this.messageQueue.findIndex(
+        (item) => !this.activeDeviceWorkers.has(this.extractDeviceQueueKey(item.topic)),
+      );
+      if (idx === -1) break;
+      const [next] = this.messageQueue.splice(idx, 1);
+      const deviceKey = this.extractDeviceQueueKey(next.topic);
+      this.activeDeviceWorkers.add(deviceKey);
       this.activeWorkers++;
       void this.handleMessage(next.topic, next.payload)
         .catch(() => {
           this.logger.error('Failed to process MQTT message');
         })
         .finally(() => {
+          this.activeDeviceWorkers.delete(deviceKey);
           this.activeWorkers--;
           this.drainQueue();
         });
@@ -396,10 +412,29 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    const observedMs = telemetry.timestamp ? telemetry.timestamp * 1000 : Date.now();
+    const nowMs = Date.now();
+    const hasTimestamp = typeof telemetry.timestamp === 'number' && Number.isFinite(telemetry.timestamp);
+    const observedMs = hasTimestamp ? telemetry.timestamp! * 1000 : nowMs;
     const prevObservedMs = this.latestObservedMsByDevice.get(telemetry.device_id) ?? 0;
-    if (observedMs >= prevObservedMs) {
+    const isWallClockTimestamp = hasTimestamp && telemetry.timestamp! >= 1_700_000_000;
+    const isTooOld = isWallClockTimestamp && nowMs - observedMs > MqttService.MAX_TELEMETRY_ALERT_AGE_MS;
+    const isTooFarInFuture = isWallClockTimestamp && observedMs - nowMs > MqttService.MAX_TELEMETRY_FUTURE_SKEW_MS;
+
+    const bootId = telemetry.boot_id?.trim();
+    const hasSeq = typeof telemetry.sequence === 'number' && Number.isFinite(telemetry.sequence);
+    const prevSeq = this.latestTelemetrySeqByDevice.get(telemetry.device_id);
+    const isStaleSameBootSeq = Boolean(bootId && hasSeq && prevSeq && prevSeq.bootId === bootId && telemetry.sequence! <= prevSeq.sequence);
+
+    const availability = this.availabilityByDevice.get(telemetry.device_id);
+    const isOtherBootTelemetry = Boolean(
+      availability?.bootId && bootId && availability.bootId !== bootId,
+    );
+
+    if (!isTooOld && !isTooFarInFuture && !isStaleSameBootSeq && !isOtherBootTelemetry && observedMs >= prevObservedMs) {
       this.latestObservedMsByDevice.set(telemetry.device_id, observedMs);
+      if (bootId && hasSeq) {
+        this.latestTelemetrySeqByDevice.set(telemetry.device_id, { bootId, sequence: telemetry.sequence! });
+      }
       this.telemetryGateway.broadcastTelemetry(telemetry);
       await this.notificationsService.checkAndAlert(telemetry, { sensorOk, dhtFault });
     }
@@ -433,26 +468,43 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     if (prev) {
       if (hasStatusSeq && prev.bootId && bootId && prev.bootId === bootId && statusSeq! < prev.statusSeq) return;
       if (prev.bootId && bootId && prev.bootId !== bootId) {
-        // Broker LWT lacks observed_at/status_seq; never let an old boot's LWT mark a newer online session offline.
-        if (status === 'offline' && !hasObservedAt && prev.status === 'online') return;
-        if (observedMs < prev.lastSeenMs) return;
+        // Never use backend arrival time to let an un-timestamped status from another boot overwrite an active online boot.
+        if (!hasObservedAt && prev.status === 'online') return;
+        if (hasObservedAt && observedMs < prev.lastSeenMs) return;
       }
     }
 
-    const sensorOk = data.sensor_ok !== false;
-    const dhtFault = data.dht_fault === true;
+    const hasSensorOk = typeof data.sensor_ok === 'boolean';
+    const hasDhtFault = typeof data.dht_fault === 'boolean';
+    const incomingSensorOk = hasSensorOk ? (data.sensor_ok as boolean) : undefined;
+    const incomingDhtFault = hasDhtFault ? (data.dht_fault as boolean) : undefined;
+    let effectiveSensorOk = incomingSensorOk ?? prev?.sensorOk ?? true;
+    let effectiveDhtFault = incomingDhtFault ?? prev?.dhtFault ?? false;
+
     if (typeof this.supabaseService?.upsertStationAvailability === 'function') {
-      const res = await this.supabaseService.upsertStationAvailability({
-        deviceId,
-        deploymentId: typeof data.deployment_id === 'string' ? data.deployment_id : undefined,
-        bootId,
-        statusSeq,
-        status,
-        sensorOk,
-        dhtFault,
-        observedAt,
-      });
+      let res: { applied: boolean; reason?: string; availability?: { sensor_ok?: boolean; dht_fault?: boolean } };
+      try {
+        res = await this.supabaseService.upsertStationAvailability({
+          deviceId,
+          deploymentId: typeof data.deployment_id === 'string' ? data.deployment_id : undefined,
+          bootId,
+          statusSeq,
+          status,
+          sensorOk: incomingSensorOk,
+          dhtFault: incomingDhtFault,
+          observedAt,
+        });
+      } catch (err) {
+        this.logger.warn(`Availability upsert threw for ${deviceId}: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
       if (!res.applied) return;
+      if (typeof res.availability?.sensor_ok === 'boolean') {
+        effectiveSensorOk = res.availability.sensor_ok;
+      }
+      if (typeof res.availability?.dht_fault === 'boolean') {
+        effectiveDhtFault = res.availability.dht_fault;
+      }
     }
 
     this.availabilityByDevice.set(deviceId, {
@@ -460,10 +512,13 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       statusSeq: statusSeq ?? prev?.statusSeq ?? 0,
       lastSeenMs: Math.max(prev?.lastSeenMs ?? 0, observedMs),
       status,
-      sensorOk,
-      dhtFault,
+      sensorOk: effectiveSensorOk,
+      dhtFault: effectiveDhtFault,
     });
-    this.telemetryGateway.broadcastStatus({ ...data, device_id: deviceId, status, sensor_ok: sensorOk, dht_fault: dhtFault }, deviceId);
+    this.telemetryGateway.broadcastStatus(
+      { ...data, device_id: deviceId, status, sensor_ok: effectiveSensorOk, dht_fault: effectiveDhtFault },
+      deviceId,
+    );
   }
 
   private async processDeviceEvent(deviceId: string, data: Record<string, unknown>): Promise<void> {

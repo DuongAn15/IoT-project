@@ -29,10 +29,13 @@ CREATE TABLE IF NOT EXISTS public.alert_deliveries (
   alert_type text NOT NULL,
   is_active boolean NOT NULL DEFAULT false,
   last_event_id text,
+  claim_token text,
   last_sent_at timestamptz,
   cooldown_until timestamptz,
   PRIMARY KEY (device_id, alert_type)
 );
+
+ALTER TABLE public.alert_deliveries ADD COLUMN IF NOT EXISTS claim_token text;
 
 ALTER TABLE public.station_availability ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.live_leases ENABLE ROW LEVEL SECURITY;
@@ -49,8 +52,8 @@ CREATE OR REPLACE FUNCTION public.upsert_station_availability(
   p_boot_id text,
   p_status_seq integer,
   p_status text,
-  p_sensor_ok boolean DEFAULT true,
-  p_dht_fault boolean DEFAULT false,
+  p_sensor_ok boolean DEFAULT NULL,
+  p_dht_fault boolean DEFAULT NULL,
   p_observed_at timestamptz DEFAULT NULL
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE existing_row public.station_availability%ROWTYPE;
@@ -70,10 +73,10 @@ BEGIN
       RETURN jsonb_build_object('applied', false, 'reason', 'stale_status_seq');
     END IF;
     IF existing_row.boot_id IS NOT NULL AND p_boot_id IS NOT NULL AND existing_row.boot_id <> p_boot_id THEN
-      IF p_status = 'offline' AND p_observed_at IS NULL AND existing_row.status = 'online' THEN
-        RETURN jsonb_build_object('applied', false, 'reason', 'stale_boot_lwt');
+      IF p_observed_at IS NULL AND existing_row.status = 'online' THEN
+        RETURN jsonb_build_object('applied', false, 'reason', 'stale_boot_untrusted_time');
       END IF;
-      IF existing_row.last_seen_at IS NOT NULL AND effective_observed_at < existing_row.last_seen_at THEN
+      IF p_observed_at IS NOT NULL AND existing_row.last_seen_at IS NOT NULL AND p_observed_at < existing_row.last_seen_at THEN
         RETURN jsonb_build_object('applied', false, 'reason', 'stale_boot_status');
       END IF;
     END IF;
@@ -103,8 +106,8 @@ BEGIN
       ELSE greatest(public.station_availability.status_seq, EXCLUDED.status_seq)
     END,
     status = EXCLUDED.status,
-    sensor_ok = EXCLUDED.sensor_ok,
-    dht_fault = EXCLUDED.dht_fault,
+    sensor_ok = coalesce(p_sensor_ok, public.station_availability.sensor_ok),
+    dht_fault = coalesce(p_dht_fault, public.station_availability.dht_fault),
     last_seen_at = greatest(coalesce(public.station_availability.last_seen_at, EXCLUDED.last_seen_at), EXCLUDED.last_seen_at),
     updated_at = now()
   RETURNING * INTO result_row;
@@ -150,12 +153,14 @@ BEGIN
   RETURN active_count;
 END $$;
 
+DROP FUNCTION IF EXISTS public.claim_alert_delivery(text,text,boolean,integer,text);
 CREATE OR REPLACE FUNCTION public.claim_alert_delivery(
   p_device text,
   p_alert_type text,
   p_active boolean,
   p_cooldown_sec integer DEFAULT 300,
-  p_event_id text DEFAULT NULL
+  p_event_id text DEFAULT NULL,
+  p_claim_token text DEFAULT NULL
 ) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE existing_row public.alert_deliveries%ROWTYPE;
 BEGIN
@@ -177,28 +182,31 @@ BEGIN
     END IF;
   END IF;
 
-  INSERT INTO public.alert_deliveries (device_id, alert_type, is_active, last_event_id, last_sent_at, cooldown_until)
+  INSERT INTO public.alert_deliveries (device_id, alert_type, is_active, last_event_id, claim_token, last_sent_at, cooldown_until)
   VALUES (
-    p_device, p_alert_type, true, p_event_id, now(),
+    p_device, p_alert_type, true, p_event_id, p_claim_token, now(),
     now() + make_interval(secs => greatest(p_cooldown_sec, 10))
   )
   ON CONFLICT (device_id, alert_type) DO UPDATE SET
     is_active = true,
     last_event_id = coalesce(EXCLUDED.last_event_id, public.alert_deliveries.last_event_id),
+    claim_token = EXCLUDED.claim_token,
     last_sent_at = EXCLUDED.last_sent_at,
     cooldown_until = EXCLUDED.cooldown_until;
 
   RETURN true;
 END $$;
 
+DROP FUNCTION IF EXISTS public.release_alert_delivery(text,text);
 CREATE OR REPLACE FUNCTION public.release_alert_delivery(
   p_device text,
-  p_alert_type text
+  p_alert_type text,
+  p_claim_token text
 ) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 BEGIN
   UPDATE public.alert_deliveries
     SET is_active = false, cooldown_until = NULL, last_event_id = NULL
-    WHERE device_id = p_device AND alert_type = p_alert_type;
+    WHERE device_id = p_device AND alert_type = p_alert_type AND claim_token = p_claim_token;
 END $$;
 
 REVOKE ALL ON FUNCTION
@@ -206,8 +214,8 @@ REVOKE ALL ON FUNCTION
   public.acquire_live_lease(text,text,integer),
   public.release_live_lease(text,text),
   public.count_active_live_leases(text),
-  public.claim_alert_delivery(text,text,boolean,integer,text),
-  public.release_alert_delivery(text,text)
+  public.claim_alert_delivery(text,text,boolean,integer,text,text),
+  public.release_alert_delivery(text,text,text)
   FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION
@@ -215,8 +223,8 @@ GRANT EXECUTE ON FUNCTION
   public.acquire_live_lease(text,text,integer),
   public.release_live_lease(text,text),
   public.count_active_live_leases(text),
-  public.claim_alert_delivery(text,text,boolean,integer,text),
-  public.release_alert_delivery(text,text)
+  public.claim_alert_delivery(text,text,boolean,integer,text,text),
+  public.release_alert_delivery(text,text,text)
   TO service_role;
 
 NOTIFY pgrst, 'reload schema';
