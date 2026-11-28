@@ -12,6 +12,9 @@ class WeatherDashboardState {
   final bool? stationOnline;
   final bool dhtFault;
 
+  bool get isStaleData =>
+      DateTime.now().difference(current.timestamp) > const Duration(minutes: 3);
+
   const WeatherDashboardState({
     required this.current,
     required this.intraDayPoints,

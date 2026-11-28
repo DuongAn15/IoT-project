@@ -87,12 +87,37 @@ class DeviceOperationResult {
   }
 }
 
+class StationAvailability {
+  final bool isOnline;
+  final bool sensorOk;
+  final bool dhtFault;
+  final DateTime? lastSeenAt;
+
+  const StationAvailability({
+    required this.isOnline,
+    this.sensorOk = true,
+    this.dhtFault = false,
+    this.lastSeenAt,
+  });
+
+  factory StationAvailability.fromJson(Map<String, dynamic> json) {
+    final rawLastSeen = json['last_seen_at'] as String?;
+    return StationAvailability(
+      isOnline: json['status'] == 'online',
+      sensorOk: json['sensor_ok'] != false,
+      dhtFault: json['dht_fault'] == true || json['sensor_ok'] == false,
+      lastSeenAt: rawLastSeen != null ? DateTime.tryParse(rawLastSeen)?.toLocal() : null,
+    );
+  }
+}
+
 class StationStateSnapshot {
   final String deviceId;
   final int desiredVersion;
   final DeviceConfigModel desiredConfig;
   final int reportedVersion;
   final DeviceConfigModel? reportedConfig;
+  final StationAvailability? availability;
 
   const StationStateSnapshot({
     required this.deviceId,
@@ -100,11 +125,13 @@ class StationStateSnapshot {
     required this.desiredConfig,
     required this.reportedVersion,
     this.reportedConfig,
+    this.availability,
   });
 
   factory StationStateSnapshot.fromJson(Map<String, dynamic> json) {
     final desiredJson = json['desired_config'] as Map<String, dynamic>?;
     final reportedJson = json['reported_config'] as Map<String, dynamic>?;
+    final availabilityJson = json['availability'] as Map<String, dynamic>?;
     return StationStateSnapshot(
       deviceId: json['device_id'] as String? ?? '',
       desiredVersion: (json['desired_version'] as num?)?.toInt() ?? 0,
@@ -114,6 +141,9 @@ class StationStateSnapshot {
       reportedVersion: (json['reported_version'] as num?)?.toInt() ?? 0,
       reportedConfig:
           reportedJson != null ? DeviceConfigModel.fromJson(reportedJson) : null,
+      availability: availabilityJson != null
+          ? StationAvailability.fromJson(availabilityJson)
+          : null,
     );
   }
 }

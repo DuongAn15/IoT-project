@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/constants/api_constants.dart';
+import '../data/models/device_operation_model.dart';
 import '../data/models/weather_current_model.dart';
 import '../data/models/weather_daily_summary.dart';
 import '../data/models/weather_point.dart';
@@ -62,6 +63,17 @@ class WeatherDashboardNotifier extends AsyncNotifier<WeatherDashboardState> {
     return _fetchDataForStation(repo, targetDeviceId, requestId);
   }
 
+  Future<StationAvailability?> _fetchInitialAvailability(String deviceId) async {
+    try {
+      final snapshot = await ref
+          .read(deviceApiServiceProvider)
+          .fetchStationState(deviceId);
+      return snapshot.availability;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<WeatherDashboardState> _fetchDataForStation(
     WeatherRepository repo,
     String targetDeviceId,
@@ -71,6 +83,7 @@ class WeatherDashboardNotifier extends AsyncNotifier<WeatherDashboardState> {
       repo.getCurrentWeather(),
       repo.getIntraDayData(),
       repo.get7DaysSummary(),
+      _fetchInitialAvailability(targetDeviceId),
     ]);
 
     if (requestId != _activeRequestId ||
@@ -79,12 +92,15 @@ class WeatherDashboardNotifier extends AsyncNotifier<WeatherDashboardState> {
     }
 
     final current = results[0] as WeatherCurrentModel;
+    final availability = results[3] as StationAvailability?;
     return WeatherDashboardState(
       current: current,
       intraDayPoints: results[1] as List<WeatherPoint>,
       weeklySummaries: results[2] as List<WeatherDailySummary>,
       lastUpdated: DateTime.now(),
       isOffline: !current.isOnline,
+      stationOnline: availability?.isOnline,
+      dhtFault: availability?.dhtFault ?? false,
     );
   }
 

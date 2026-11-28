@@ -154,7 +154,7 @@ class _MainDashboardScreenState extends ConsumerState<MainDashboardScreen>
                               crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Text(
-                                  DateTimeFormatter.formatLastUpdated(state.lastUpdated),
+                                  DateTimeFormatter.formatLastUpdated(state.current.timestamp),
                                   style: theme.textTheme.labelSmall?.copyWith(
                                     color: isDark ? AppColors.textMutedDark : AppColors.textMutedLight,
                                     fontWeight: FontWeight.w500,
@@ -167,6 +167,14 @@ class _MainDashboardScreenState extends ConsumerState<MainDashboardScreen>
                                       color: state.stationOnline!
                                           ? Colors.green.shade600
                                           : AppColors.error,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                if (state.isStaleData)
+                                  Text(
+                                    '• Dữ liệu cũ',
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: AppColors.warning,
                                       fontWeight: FontWeight.w600,
                                     ),
                                   ),
