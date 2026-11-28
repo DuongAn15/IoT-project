@@ -13,6 +13,14 @@ void StorageManager::begin() {
     operationPrefs.begin("adht_ops", false);
 }
 
+uint32_t StorageManager::nextBootCounter() {
+    const uint32_t previous = operationPrefs.getUInt("boot_count", 0);
+    if (previous == UINT32_MAX) return 0;
+    const uint32_t next = previous + 1;
+    return operationPrefs.putUInt("boot_count", next) == sizeof(next) &&
+        operationPrefs.getUInt("boot_count", 0) == next ? next : 0;
+}
+
 // Keep command IDs longer than the maximum backend TTL (3600 seconds).
 static constexpr time_t COMMAND_ID_RETENTION_SEC = 3900;
 

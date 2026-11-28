@@ -16,11 +16,13 @@ MqttManager::MqttManager()
       lastReconnectAttempt(0),
       onCommand(nullptr),
       onConfig(nullptr),
+      bootCounter(0),
       telemetrySequence(0),
       statusSequence(0),
       eventSequence(0),
       liveLeaseActive(false),
       liveLeaseExpiresMs(0),
+      liveLeaseVersion(0),
       hasPendingStatus(false),
       lastSensorOk(true),
       lastDhtFault(false)
@@ -30,6 +32,7 @@ MqttManager::MqttManager()
 }
 
 void MqttManager::begin() {
+    bootCounter = storageMgr.nextBootCounter();
     uint32_t r1 = esp_random();
     uint32_t r2 = esp_random();
     snprintf(bootId, sizeof(bootId), "%08lx%08lx",
@@ -70,8 +73,8 @@ bool MqttManager::reconnect() {
     // Last Will and Testament (LWT) on per-device status topic
     char willPayload[192];
     snprintf(willPayload, sizeof(willPayload),
-             "{\"schema_version\":2,\"device_id\":\"%s\",\"deployment_id\":\"%s\",\"boot_id\":\"%s\",\"status\":\"offline\"}",
-             DEVICE_ID, DEPLOYMENT_ID, bootId);
+             "{\"schema_version\":2,\"device_id\":\"%s\",\"deployment_id\":\"%s\",\"boot_id\":\"%s\",\"boot_counter\":%lu,\"status\":\"offline\"}",
+             DEVICE_ID, DEPLOYMENT_ID, bootId, static_cast<unsigned long>(bootCounter));
     const char *willTopic = TOPIC_DEVICE_STATUS;
     int willQos = 1;
     bool willRetain = true;
@@ -432,7 +435,14 @@ void MqttManager::onMessageReceived(char *topic, byte *payload, unsigned int len
         }
         bool active = doc["active"] | false;
         uint32_t ttlSec = doc["lease_ttl_sec"] | 45;
+        uint64_t leaseVersion = doc["lease_version"] | 0ULL;
         if (ttlSec > 60) ttlSec = 60;
+        if (leaseVersion != 0 && leaseVersion <= liveLeaseVersion) {
+            return;
+        }
+        if (leaseVersion != 0) {
+            liveLeaseVersion = leaseVersion;
+        }
         liveLeaseActive = active;
         liveLeaseExpiresMs = active ? (millis() + ttlSec * 1000UL) : 0;
     }
@@ -462,6 +472,7 @@ void MqttManager::publishDeviceStatus(bool sensorOk, bool dhtFault) {
     doc["deployment_id"] = DEPLOYMENT_ID;
     doc["boot_id"] = bootId;
     doc["status_seq"] = statusSequence;
+    doc["boot_counter"] = bootCounter;
     doc["status"] = "online";
     doc["sensor_ok"] = sensorOk;
     doc["dht_fault"] = dhtFault;

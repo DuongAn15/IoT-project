@@ -45,11 +45,13 @@ private:
     ConfigUpdateCallback onConfig;
 
     char bootId[17];
+    uint32_t bootCounter;
     uint32_t telemetrySequence;
     uint32_t statusSequence;
     uint32_t eventSequence;
     bool liveLeaseActive;
     uint32_t liveLeaseExpiresMs;
+    uint64_t liveLeaseVersion;
     BacklogQueue backlog;
     bool hasPendingStatus;
     char pendingStatusPayload[256];

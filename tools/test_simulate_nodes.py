@@ -285,6 +285,19 @@ class SimulatorConnectionTests(unittest.TestCase):
             })
             self.assertFalse(node.live_lease_active)
 
+            self._deliver(node, "adht/weather/adht_weather_02/live", {
+                "active": True,
+                "lease_ttl_sec": 45,
+                "lease_version": 2,
+            })
+            self.assertTrue(node.live_lease_active)
+            self._deliver(node, "adht/weather/adht_weather_02/live", {
+                "active": False,
+                "lease_ttl_sec": 0,
+                "lease_version": 1,
+            })
+            self.assertTrue(node.live_lease_active)
+
     def test_p07_reboot_and_stop_publish_per_device_status_schema(self):
         with patch.object(simulator.mqtt, "Client") as factory:
             client = factory.return_value
@@ -292,6 +305,7 @@ class SimulatorConnectionTests(unittest.TestCase):
             node = self.make_node(deployment_id="dep-test")
             node._on_connect(client, None, None, 0)
             old_boot = node.boot_id
+            old_counter = node.boot_counter
             client.publish.reset_mock()
 
             with patch.object(simulator.time, "sleep"):
@@ -300,11 +314,20 @@ class SimulatorConnectionTests(unittest.TestCase):
                 c for c in client.publish.call_args_list
                 if c.args[0] == "adht/weather/adht_weather_02/status"
             ]
-            self.assertEqual(len(status_calls), 2)
+            self.assertEqual(len(status_calls), 1)
             off_payload = json.loads(status_calls[0].args[1])
-            on_payload = json.loads(status_calls[1].args[1])
             self.assertEqual(off_payload["status"], "offline")
             self.assertEqual(off_payload["boot_id"], old_boot)
+            self.assertEqual(off_payload["boot_counter"], old_counter)
+            self.assertTrue(client.disconnect.called)
+            self.assertEqual(client.will_set.call_count, 2)
+            new_will = json.loads(client.will_set.call_args.args[1])
+            self.assertEqual(new_will["boot_id"], node.boot_id)
+            self.assertEqual(new_will["boot_counter"], node.boot_counter)
+            client.connect_async.assert_called_with("example.invalid", 8883, keepalive=60)
+
+            node._on_connect(client, None, None, 0)
+            on_payload = json.loads(client.publish.call_args.args[1])
             self.assertEqual(on_payload["status"], "online")
             self.assertNotEqual(on_payload["boot_id"], old_boot)
             self.assertEqual(on_payload["status_seq"], 1)

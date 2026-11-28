@@ -192,12 +192,14 @@ class SimulatedEsp32Node:
         self.deployment_id = deployment_id
 
         self.boot_id = uuid.uuid4().hex[:16]
+        self.boot_counter = time.time_ns() // 1000
         self.telemetry_seq = 0
         self.status_seq = 0
         self.window_seq = 0
         self.live_lease_gate = False
         self.live_lease_active = False
         self.live_lease_expires_at = 0.0
+        self.live_lease_version = 0
         self.rain_reset_epoch = 0
         self.rain_tip_counter = 0
         self._rain_mm_accumulator = 0.0
@@ -244,19 +246,23 @@ class SimulatedEsp32Node:
         self.client.reconnect_delay_set(min_delay=1, max_delay=30)
 
         # LWT trên topic per-device adht/weather/{id}/status (khớp mqtt_manager.cpp P07)
-        lwt_payload = json.dumps({
-            "schema_version": 2,
-            "device_id": self.device_id,
-            "deployment_id": self.deployment_id,
-            "boot_id": self.boot_id,
-            "status": "offline",
-        })
-        self.client.will_set(f"adht/weather/{self.device_id}/status", lwt_payload, qos=1, retain=True)
+        self._set_will()
 
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = self._on_disconnect
         self.client.on_message = self._on_message
         self.client.on_connect_fail = self._on_connect_fail
+
+    def _set_will(self) -> None:
+        lwt_payload = json.dumps({
+            "schema_version": 2,
+            "device_id": self.device_id,
+            "deployment_id": self.deployment_id,
+            "boot_id": self.boot_id,
+            "boot_counter": self.boot_counter,
+            "status": "offline",
+        })
+        self.client.will_set(f"adht/weather/{self.device_id}/status", lwt_payload, qos=1, retain=True)
 
     def _reset_minute_window(self):
         now_dt = datetime.now(timezone.utc)
@@ -302,6 +308,7 @@ class SimulatedEsp32Node:
             "device_id": self.device_id,
             "deployment_id": self.deployment_id,
             "boot_id": self.boot_id,
+            "boot_counter": self.boot_counter,
             "status_seq": self.status_seq,
             "status": status,
             "sensor_ok": sensor_ok,
@@ -554,6 +561,11 @@ class SimulatedEsp32Node:
                 data = json.loads(payload_str)
                 active = bool(data.get("active", False))
                 ttl_sec = min(60, max(0, int(data.get("lease_ttl_sec", 45))))
+                lease_version = int(data.get("lease_version", 0) or 0)
+                if lease_version and lease_version <= self.live_lease_version:
+                    return
+                if lease_version:
+                    self.live_lease_version = lease_version
                 self.live_lease_active = active
                 self.live_lease_expires_at = (time.time() + ttl_sec) if active else 0.0
             except Exception as e:
@@ -585,8 +597,11 @@ class SimulatedEsp32Node:
         elif cmd in ("reset", "reboot"):
             self._log("🔄 [LỆNH APP] KHỞI ĐỘNG LẠI ESP32 (REBOOT) THEO YÊU CẦU...", C_CYAN)
             self._publish_status("offline")
+            self.client.disconnect()
+            self.is_connected = False
             time.sleep(0.5)
             self.boot_id = uuid.uuid4().hex[:16]
+            self.boot_counter = max(self.boot_counter + 1, time.time_ns() // 1000)
             self.telemetry_seq = 0
             self.status_seq = 0
             self.window_seq = 0
@@ -596,8 +611,9 @@ class SimulatedEsp32Node:
             self.rain_total = 0.0
             self.start_time = time.time()
             self._reset_minute_window()
-            self._publish_status("online", ip=f"192.168.1.{random.randint(10, 250)}")
-            self._log("✅ ESP32 ĐÃ KHỞI ĐỘNG XONG VÀ ONLINE TRỞ LẠI!", C_GREEN)
+            self._set_will()
+            self.client.connect_async(self.host, self.port, keepalive=60)
+            self._log("✅ ESP32 đã khởi động lại; đang kết nối MQTT với Will của boot mới", C_GREEN)
         elif cmd == "reset_rain":
             if self.enable_v2 and (time.time() - self._win_start_ts) >= 1.0:
                 self._publish_v2_minute_log()

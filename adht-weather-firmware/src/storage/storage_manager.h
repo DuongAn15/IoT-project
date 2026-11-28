@@ -8,6 +8,7 @@ class StorageManager {
 public:
     StorageManager();
     void begin();
+    uint32_t nextBootCounter();
     void loadConfig(SystemConfig &cfg);
     bool saveConfig(const SystemConfig &cfg);
     int commandRequestState(const String &requestId); // 0 absent, 1 pending, 2 applied
