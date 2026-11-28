@@ -285,6 +285,38 @@ class SimulatorConnectionTests(unittest.TestCase):
             })
             self.assertFalse(node.live_lease_active)
 
+    def test_p07_reboot_and_stop_publish_per_device_status_schema(self):
+        with patch.object(simulator.mqtt, "Client") as factory:
+            client = factory.return_value
+            client.publish.return_value = Mock(rc=simulator.mqtt.MQTT_ERR_SUCCESS)
+            node = self.make_node(deployment_id="dep-test")
+            node._on_connect(client, None, None, 0)
+            old_boot = node.boot_id
+            client.publish.reset_mock()
+
+            with patch.object(simulator.time, "sleep"):
+                node._handle_command("reboot", "")
+            status_calls = [
+                c for c in client.publish.call_args_list
+                if c.args[0] == "adht/weather/adht_weather_02/status"
+            ]
+            self.assertEqual(len(status_calls), 2)
+            off_payload = json.loads(status_calls[0].args[1])
+            on_payload = json.loads(status_calls[1].args[1])
+            self.assertEqual(off_payload["status"], "offline")
+            self.assertEqual(off_payload["boot_id"], old_boot)
+            self.assertEqual(on_payload["status"], "online")
+            self.assertNotEqual(on_payload["boot_id"], old_boot)
+            self.assertEqual(on_payload["status_seq"], 1)
+
+            client.publish.reset_mock()
+            node.stop()
+            stop_topic, stop_raw = client.publish.call_args.args[0:2]
+            self.assertEqual(stop_topic, "adht/weather/adht_weather_02/status")
+            stop_payload = json.loads(stop_raw)
+            self.assertEqual(stop_payload["status"], "offline")
+            self.assertEqual(stop_payload["device_id"], "adht_weather_02")
+
 
 if __name__ == "__main__":
     unittest.main()

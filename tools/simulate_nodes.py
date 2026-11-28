@@ -279,19 +279,7 @@ class SimulatedEsp32Node:
             self._log(f"✅ Kết nối {protocol} thành công ({self.host}:{self.port})", C_GREEN)
 
             # Báo Online trên topic per-device adht/weather/{id}/status
-            self.status_seq += 1
-            online_payload = json.dumps({
-                "schema_version": 2,
-                "device_id": self.device_id,
-                "deployment_id": self.deployment_id,
-                "boot_id": self.boot_id,
-                "status_seq": self.status_seq,
-                "status": "online",
-                "sensor_ok": True,
-                "dht_fault": False,
-                "ip": f"192.168.1.{random.randint(10, 250)}"
-            })
-            self.client.publish(f"adht/weather/{self.device_id}/status", online_payload, qos=1, retain=True)
+            self._publish_status("online", ip=f"192.168.1.{random.randint(10, 250)}")
 
             # Subscribe topic command, config & live lease định danh riêng của trạm
             self.client.subscribe(f"adht/weather/{self.device_id}/command", qos=1)
@@ -300,6 +288,33 @@ class SimulatedEsp32Node:
             self._flush_pending_acks()
         else:
             self._log(f"❌ Kết nối thất bại, mã lỗi = {rc_code}", C_RED)
+
+    def _publish_status(
+        self,
+        status: str,
+        sensor_ok: bool = True,
+        dht_fault: bool = False,
+        ip: Optional[str] = None,
+    ) -> None:
+        self.status_seq += 1
+        payload: Dict[str, Any] = {
+            "schema_version": 2,
+            "device_id": self.device_id,
+            "deployment_id": self.deployment_id,
+            "boot_id": self.boot_id,
+            "status_seq": self.status_seq,
+            "status": status,
+            "sensor_ok": sensor_ok,
+            "dht_fault": dht_fault,
+        }
+        if ip:
+            payload["ip"] = ip
+        self.client.publish(
+            f"adht/weather/{self.device_id}/status",
+            json.dumps(payload),
+            qos=1,
+            retain=True,
+        )
 
     def _on_connect_fail(self, client, userdata):
         self.is_connected = False
@@ -569,10 +584,11 @@ class SimulatedEsp32Node:
             self._log(f"💡 [LỆNH APP] LED mode={mode} state={st}", C_YELLOW)
         elif cmd in ("reset", "reboot"):
             self._log("🔄 [LỆNH APP] KHỞI ĐỘNG LẠI ESP32 (REBOOT) THEO YÊU CẦU...", C_CYAN)
-            self.client.publish("adht/weather/status", json.dumps({"status": "offline", "device": self.device_id}), qos=1, retain=True)
+            self._publish_status("offline")
             time.sleep(0.5)
             self.boot_id = uuid.uuid4().hex[:16]
             self.telemetry_seq = 0
+            self.status_seq = 0
             self.window_seq = 0
             self.rain_reset_epoch = 0
             self.rain_tip_counter = 0
@@ -580,7 +596,7 @@ class SimulatedEsp32Node:
             self.rain_total = 0.0
             self.start_time = time.time()
             self._reset_minute_window()
-            self.client.publish("adht/weather/status", json.dumps({"status": "online", "device": self.device_id}), qos=1, retain=True)
+            self._publish_status("online", ip=f"192.168.1.{random.randint(10, 250)}")
             self._log("✅ ESP32 ĐÃ KHỞI ĐỘNG XONG VÀ ONLINE TRỞ LẠI!", C_GREEN)
         elif cmd == "reset_rain":
             if self.enable_v2 and (time.time() - self._win_start_ts) >= 1.0:
@@ -747,7 +763,7 @@ class SimulatedEsp32Node:
         self.running = False
         if self.is_connected:
             self._log("Đang gửi bản tin Offline và ngắt kết nối...", C_YELLOW)
-            self.client.publish("adht/weather/status", json.dumps({"status": "offline", "device": self.device_id}), qos=1, retain=True)
+            self._publish_status("offline")
             time.sleep(0.3)
         self.client.loop_stop()
         self.client.disconnect()

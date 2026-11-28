@@ -449,7 +449,6 @@ bool MqttManager::isLiveLeaseActive() const {
 }
 
 void MqttManager::publishDeviceStatus(bool sensorOk, bool dhtFault) {
-    if (!mqttClient.connected()) return;
     statusSequence++;
     JsonDocument doc;
     doc["schema_version"] = 2;
@@ -464,11 +463,14 @@ void MqttManager::publishDeviceStatus(bool sensorOk, bool dhtFault) {
 
     char buf[256];
     serializeJson(doc, buf, sizeof(buf));
-    mqttClient.publish(TOPIC_DEVICE_STATUS, buf, true);
+    // PubSubClient::publish only supports QoS 0 (LWT is QoS 1); queue in backlog if offline or publish fails.
+    if (!mqttClient.connected() || !mqttClient.publish(TOPIC_DEVICE_STATUS, buf, true)) {
+        enqueueBacklog(TOPIC_DEVICE_STATUS, buf);
+    }
 }
 
 void MqttManager::publishEvent(const char *type, const char *metric, bool active) {
-    if (!type || !mqttClient.connected()) return;
+    if (!type) return;
     eventSequence++;
     JsonDocument doc;
     doc["schema_version"] = 2;
@@ -486,6 +488,9 @@ void MqttManager::publishEvent(const char *type, const char *metric, bool active
 
     char buf[256];
     serializeJson(doc, buf, sizeof(buf));
-    mqttClient.publish(TOPIC_EVENTS, buf);
+    // PubSubClient::publish uses QoS 0; queue in backlog if disconnected/failed so transitions survive reconnect.
+    if (!mqttClient.connected() || !mqttClient.publish(TOPIC_EVENTS, buf)) {
+        enqueueBacklog(TOPIC_EVENTS, buf);
+    }
 }
 
