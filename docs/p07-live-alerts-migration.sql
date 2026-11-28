@@ -84,14 +84,24 @@ BEGIN
   )
   VALUES (
     p_device, p_deployment, p_boot_id,
-    greatest(coalesce(p_status_seq, coalesce(existing_row.status_seq, 0)), 0),
+    greatest(
+      coalesce(
+        p_status_seq,
+        CASE WHEN existing_row.boot_id IS NOT DISTINCT FROM p_boot_id THEN coalesce(existing_row.status_seq, 0) ELSE 0 END
+      ),
+      0
+    ),
     p_status,
     coalesce(p_sensor_ok, true), coalesce(p_dht_fault, false), effective_observed_at, now()
   )
   ON CONFLICT (device_id) DO UPDATE SET
     deployment_id = coalesce(EXCLUDED.deployment_id, public.station_availability.deployment_id),
     boot_id = coalesce(EXCLUDED.boot_id, public.station_availability.boot_id),
-    status_seq = greatest(public.station_availability.status_seq, EXCLUDED.status_seq),
+    status_seq = CASE
+      WHEN public.station_availability.boot_id IS DISTINCT FROM EXCLUDED.boot_id
+        THEN EXCLUDED.status_seq
+      ELSE greatest(public.station_availability.status_seq, EXCLUDED.status_seq)
+    END,
     status = EXCLUDED.status,
     sensor_ok = EXCLUDED.sensor_ok,
     dht_fault = EXCLUDED.dht_fault,

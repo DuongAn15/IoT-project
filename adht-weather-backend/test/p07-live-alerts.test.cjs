@@ -203,6 +203,38 @@ test('MqttService guards stale status/telemetry and routes sensor fault events',
   assert.equal(statusBroadcasts.length, 2);
   assert.equal(statusBroadcasts[1].data.status, 'offline');
 
+  // Boot transition resets status_seq: boot-2 seq=20 -> boot-3 seq=1 -> boot-3 seq=2 must all apply
+  const baseMs = Date.now() + 1000;
+  await mqtt.handleMessage('adht/weather/adht_weather_01/status', Buffer.from(JSON.stringify({
+    device_id: 'adht_weather_01',
+    boot_id: 'boot-2',
+    status_seq: 20,
+    status: 'online',
+    observed_at: new Date(baseMs).toISOString(),
+  })));
+  await mqtt.handleMessage('adht/weather/adht_weather_01/status', Buffer.from(JSON.stringify({
+    device_id: 'adht_weather_01',
+    boot_id: 'boot-3',
+    status_seq: 1,
+    status: 'online',
+    dht_fault: true,
+    sensor_ok: false,
+    observed_at: new Date(baseMs + 1000).toISOString(),
+  })));
+  await mqtt.handleMessage('adht/weather/adht_weather_01/status', Buffer.from(JSON.stringify({
+    device_id: 'adht_weather_01',
+    boot_id: 'boot-3',
+    status_seq: 2,
+    status: 'online',
+    dht_fault: false,
+    sensor_ok: true,
+    observed_at: new Date(baseMs + 2000).toISOString(),
+  })));
+  assert.equal(statusBroadcasts.length, 5);
+  assert.equal(statusBroadcasts[4].data.boot_id, 'boot-3');
+  assert.equal(statusBroadcasts[4].data.status_seq, 2);
+  assert.equal(statusBroadcasts[4].data.dht_fault, false);
+
   // Out-of-order older telemetry does not overwrite newer WS current AND does not trigger alert
   await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', Buffer.from(JSON.stringify({
     device_id: 'adht_weather_01',
