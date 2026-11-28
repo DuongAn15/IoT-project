@@ -127,12 +127,12 @@ class WeatherDashboardNotifier extends AsyncNotifier<WeatherDashboardState> {
         state = AsyncValue.data(
           fetched.copyWith(
             current: previous.current,
-            isOffline: previous.isOffline,
+            isOffline: fetched.stationOnline == false ? true : previous.isOffline,
             lastUpdated: previous.lastUpdated,
-            stationOnline: previous.stationOnline ?? fetched.stationOnline,
-            dhtFault: previous.stationOnline != null
-                ? previous.dhtFault
-                : fetched.dhtFault,
+            stationOnline: fetched.stationOnline ?? previous.stationOnline,
+            dhtFault: fetched.stationOnline != null
+                ? fetched.dhtFault
+                : previous.dhtFault,
           ),
         );
       } else {
@@ -167,7 +167,10 @@ class WeatherDashboardNotifier extends AsyncNotifier<WeatherDashboardState> {
     final wind = (payload['wind_speed'] as num?)?.toDouble();
     if (temp == null || humi == null || rain == null || wind == null) return;
 
-    final dhtFault = payload['dht_fault'] == true || payload['dht_ok'] == false;
+    final hasSensorHealth = payload.containsKey('dht_fault') || payload.containsKey('dht_ok');
+    final dhtFault = hasSensorHealth
+        ? payload['dht_fault'] == true || payload['dht_ok'] == false
+        : currentState.dhtFault;
     final now = DateTime.now();
     state = AsyncValue.data(
       currentState.copyWith(

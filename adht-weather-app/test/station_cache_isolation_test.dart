@@ -9,6 +9,10 @@ import 'package:weather_monitoring/data/models/weather_current_model.dart';
 import 'package:weather_monitoring/data/models/weather_daily_summary.dart';
 import 'package:weather_monitoring/data/models/weather_monitoring_record.dart';
 import 'package:weather_monitoring/data/models/weather_point.dart';
+import 'package:weather_monitoring/data/models/device_config_model.dart';
+import 'package:weather_monitoring/data/models/device_operation_model.dart';
+import 'package:weather_monitoring/data/network/device_api_service.dart';
+import 'package:weather_monitoring/data/network/dio_client.dart';
 import 'package:weather_monitoring/data/repositories/app_weather_repository.dart';
 import 'package:weather_monitoring/data/repositories/weather_repository.dart';
 import 'package:weather_monitoring/data/storage/latest_weather_file_storage.dart';
@@ -33,6 +37,23 @@ class _DelayedFakeRepo implements WeatherRepository {
 
   @override
   Future<void> refreshAllData() async {}
+}
+
+class _AvailabilityApi extends DeviceApiService {
+  bool online = true;
+
+  _AvailabilityApi() : super(DioClient());
+
+  @override
+  Future<StationStateSnapshot> fetchStationState(String deviceId) async {
+    return StationStateSnapshot(
+      deviceId: deviceId,
+      desiredVersion: 0,
+      desiredConfig: DeviceConfigModel.initialDefault(),
+      reportedVersion: 0,
+      availability: StationAvailability(isOnline: online),
+    );
+  }
 }
 
 void main() {
@@ -478,6 +499,110 @@ void main() {
       container.read(weatherDashboardProvider).value?.current.temperature,
       33.3,
     );
+  });
+
+  test('refresh keeps newer live measurements but applies newer availability state', () async {
+    var fetchCount = 0;
+    Completer<WeatherCurrentModel>? refreshCompleter;
+    final api = _AvailabilityApi();
+    final repo = _DelayedFakeRepo('adht_weather_01', () {
+      fetchCount++;
+      if (fetchCount == 1) {
+        return Future.value(
+          WeatherCurrentModel(
+            stationId: 'adht_weather_01',
+            stationName: 'Trạm 01',
+            timestamp: DateTime.now().subtract(const Duration(minutes: 2)),
+            temperature: 25.0,
+            humidity: 70.0,
+            rainfall: 0.0,
+            windSpeed: 1.5,
+            isOnline: true,
+          ),
+        );
+      }
+      refreshCompleter = Completer<WeatherCurrentModel>();
+      return refreshCompleter!.future;
+    });
+
+    final container = ProviderContainer(
+      overrides: [
+        liveSocketEnabledProvider.overrideWithValue(false),
+        selectedDeviceIdProvider.overrideWith((ref) => 'adht_weather_01'),
+        weatherRepositoryProvider.overrideWithValue(repo),
+        deviceApiServiceProvider.overrideWithValue(api),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await container.read(weatherDashboardProvider.future);
+    api.online = false;
+    final refreshFuture = container.read(weatherDashboardProvider.notifier).refresh();
+    await Future<void>.delayed(Duration.zero);
+    container.read(weatherDashboardProvider.notifier).applyLiveTelemetry({
+      'device_id': 'adht_weather_01',
+      'temp': 33.3,
+      'humi': 65.0,
+      'rain_rate': 0.0,
+      'wind_speed': 2.4,
+    });
+    refreshCompleter!.complete(
+      WeatherCurrentModel(
+        stationId: 'adht_weather_01',
+        stationName: 'Trạm 01',
+        timestamp: DateTime.now().subtract(const Duration(minutes: 1)),
+        temperature: 26.0,
+        humidity: 72.0,
+        rainfall: 0.0,
+        windSpeed: 1.0,
+        isOnline: true,
+      ),
+    );
+    await refreshFuture;
+
+    final state = container.read(weatherDashboardProvider).value!;
+    expect(state.current.temperature, 33.3);
+    expect(state.stationOnline, false);
+    expect(state.isOffline, true);
+  });
+
+  test('telemetry without sensor health keeps the fault reported by status', () async {
+    final repo = _CountingFakeRepo(
+      onCurrent: () async => WeatherCurrentModel(
+        stationId: 'adht_weather_01',
+        stationName: 'Trạm 01',
+        timestamp: DateTime.now(),
+        temperature: 28,
+        humidity: 70,
+        rainfall: 0,
+        windSpeed: 1,
+        isOnline: true,
+      ),
+      onIntraday: () async => [],
+      onWeekly: () async => [],
+      onRefreshAll: () async {},
+    );
+    final container = ProviderContainer(overrides: [
+      liveSocketEnabledProvider.overrideWithValue(false),
+      selectedDeviceIdProvider.overrideWith((ref) => 'adht_weather_01'),
+      weatherRepositoryProvider.overrideWithValue(repo),
+    ]);
+    addTearDown(container.dispose);
+    await container.read(weatherDashboardProvider.future);
+    final notifier = container.read(weatherDashboardProvider.notifier);
+    notifier.applyLiveStatus({
+      'device_id': 'adht_weather_01', 'status': 'online', 'dht_fault': true,
+    });
+    notifier.applyLiveTelemetry({
+      'device_id': 'adht_weather_01', 'temp': 28, 'humi': 70,
+      'rain_rate': 0, 'wind_speed': 1,
+    });
+    expect(container.read(weatherDashboardProvider).value!.dhtFault, true);
+    notifier.applyLiveTelemetry({
+      'device_id': 'adht_weather_01', 'temp': 28, 'humi': 70,
+      'rain_rate': 0, 'wind_speed': 1, 'dht_fault': false,
+    });
+    expect(container.read(weatherDashboardProvider).value!.dhtFault, false);
   });
 }
 
