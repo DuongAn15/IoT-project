@@ -21,12 +21,11 @@ MqttManager::MqttManager()
       eventSequence(0),
       liveLeaseActive(false),
       liveLeaseExpiresMs(0),
-      backlogHead(0),
-      backlogCount(0),
-      hasPendingStatus(false)
+      hasPendingStatus(false),
+      lastSensorOk(true),
+      lastDhtFault(false)
 {
     memset(bootId, 0, sizeof(bootId));
-    memset(backlog, 0, sizeof(backlog));
     memset(pendingStatusPayload, 0, sizeof(pendingStatusPayload));
 }
 
@@ -81,8 +80,8 @@ bool MqttManager::reconnect() {
                            willTopic, willQos, willRetain, willPayload)) {
         Serial.println("[MQTT] Connected successfully!");
 
-        // Publish Online Status (Retained on per-device topic + legacy status compatibility)
-        publishDeviceStatus(true, false);
+        // Publish Online Status with actual current sensor health
+        publishDeviceStatus(lastSensorOk, lastDhtFault);
 
         // Subscribe to Command, Config & Live Lease topics (Chỉ subscribe topic định danh riêng của trạm)
         mqttClient.subscribe(TOPIC_COMMAND, 1);
@@ -119,19 +118,7 @@ bool MqttManager::isConnected() {
 }
 
 void MqttManager::enqueueBacklog(const char *topic, const char *payload, bool retain) {
-    if (!topic || !payload || payload[0] == '\0') return;
-    size_t writeIdx;
-    if (backlogCount < TELEMETRY_BACKLOG_CAPACITY) {
-        writeIdx = (backlogHead + backlogCount) % TELEMETRY_BACKLOG_CAPACITY;
-        backlogCount++;
-    } else {
-        // Ring buffer full: overwrite oldest sample
-        writeIdx = backlogHead;
-        backlogHead = (backlogHead + 1) % TELEMETRY_BACKLOG_CAPACITY;
-    }
-    snprintf(backlog[writeIdx].topic, sizeof(backlog[writeIdx].topic), "%s", topic);
-    snprintf(backlog[writeIdx].payload, TELEMETRY_PAYLOAD_MAX_BYTES, "%s", payload);
-    backlog[writeIdx].retain = retain;
+    backlog.enqueue(topic, payload, retain);
 }
 
 void MqttManager::flushBacklog() {
@@ -141,12 +128,12 @@ void MqttManager::flushBacklog() {
         }
     }
     size_t flushed = 0;
-    while (backlogCount > 0 && mqttClient.connected() && flushed < 2) {
-        if (!mqttClient.publish(backlog[backlogHead].topic, backlog[backlogHead].payload, backlog[backlogHead].retain)) {
+    while (!backlog.empty() && mqttClient.connected() && flushed < 2) {
+        const BacklogQueue::Entry *entry = backlog.peek();
+        if (!entry || !mqttClient.publish(entry->topic, entry->payload, entry->retain)) {
             break;
         }
-        backlogHead = (backlogHead + 1) % TELEMETRY_BACKLOG_CAPACITY;
-        backlogCount--;
+        backlog.pop();
         flushed++;
     }
 }
@@ -181,7 +168,7 @@ void MqttManager::publishTelemetry(const WeatherData &data, int rssi) {
         enqueueBacklog(TOPIC_TELEMETRY, buffer);
         Serial.printf("[MQTT] Offline, queued telemetry seq=%lu (backlog=%u)\n",
                       static_cast<unsigned long>(telemetrySequence),
-                      static_cast<unsigned int>(backlogCount));
+                      static_cast<unsigned int>(backlog.size()));
         return;
     }
 
@@ -456,7 +443,14 @@ bool MqttManager::isLiveLeaseActive() const {
 #endif
 }
 
+void MqttManager::setSensorHealth(bool sensorOk, bool dhtFault) {
+    lastSensorOk = sensorOk;
+    lastDhtFault = dhtFault;
+}
+
 void MqttManager::publishDeviceStatus(bool sensorOk, bool dhtFault) {
+    lastSensorOk = sensorOk;
+    lastDhtFault = dhtFault;
     statusSequence++;
     JsonDocument doc;
     doc["schema_version"] = 2;
@@ -499,8 +493,9 @@ void MqttManager::publishEvent(const char *type, const char *metric, bool active
 
     char buf[256];
     serializeJson(doc, buf, sizeof(buf));
-    // PubSubClient::publish uses QoS 0; queue in backlog if disconnected/failed so transitions survive reconnect.
-    if (!mqttClient.connected() || !mqttClient.publish(TOPIC_EVENTS, buf)) {
+    // PubSubClient::publish uses QoS 0; queue in backlog if pending entries exist, disconnected, or publish fails
+    // so transitions keep their original event_id/seq and strict FIFO order across reconnect.
+    if (!backlog.empty() || !mqttClient.connected() || !mqttClient.publish(TOPIC_EVENTS, buf)) {
         enqueueBacklog(TOPIC_EVENTS, buf);
     }
 }

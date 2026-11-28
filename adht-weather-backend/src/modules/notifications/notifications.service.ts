@@ -18,6 +18,13 @@ interface AlertCheckOptions {
   sensorOk?: boolean;
   dhtFault?: boolean;
 }
+interface DeviceEventContext {
+  currentAvailability?: {
+    bootId?: string;
+    sensorOk?: boolean;
+    dhtFault?: boolean;
+  };
+}
 interface StationAlertPolicy {
   tempMax: number;
   tempMin: number;
@@ -148,7 +155,11 @@ export class NotificationsService implements OnModuleDestroy {
     );
   }
 
-  async handleDeviceEvent(deviceId: string, event: Record<string, unknown>): Promise<void> {
+  async handleDeviceEvent(
+    deviceId: string,
+    event: Record<string, unknown>,
+    context?: DeviceEventContext,
+  ): Promise<void> {
     const eventType = typeof event?.type === 'string' ? event.type : '';
     const eventId = typeof event?.event_id === 'string' ? event.event_id : undefined;
     const active = event?.active === true;
@@ -156,6 +167,7 @@ export class NotificationsService implements OnModuleDestroy {
     if (eventType === 'SENSOR_FAULT' || eventType === 'SENSOR_RECOVERED') {
       const isFault = eventType === 'SENSOR_FAULT' && active;
       if (!isFault) {
+        this.alerts.delete(`${deviceId}:SENSOR_FAULT`);
         if (typeof this.supabaseService?.claimAlertDelivery === 'function') {
           await this.supabaseService.claimAlertDelivery({
             deviceId,
@@ -166,6 +178,24 @@ export class NotificationsService implements OnModuleDestroy {
         }
         return;
       }
+
+      let availability = context?.currentAvailability;
+      if (!availability && typeof this.supabaseService?.getStationAvailability === 'function') {
+        const row = await this.supabaseService.getStationAvailability(deviceId);
+        if (row) {
+          availability = { sensorOk: row.sensor_ok, dhtFault: row.dht_fault };
+        }
+      }
+      if (availability) {
+        const eventBootId = typeof event?.boot_id === 'string' ? event.boot_id.trim() : '';
+        if (availability.bootId && eventBootId && eventBootId !== availability.bootId) {
+          return;
+        }
+        if (availability.sensorOk !== false && availability.dhtFault !== true) {
+          return;
+        }
+      }
+
       await this.sendAlert(
         deviceId,
         { type: 'SENSOR_FAULT', value: 0, threshold: 0, unit: '', title: 'Lỗi cảm biến trạm' },

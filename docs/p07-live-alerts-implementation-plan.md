@@ -81,7 +81,8 @@ Tách biệt hoàn toàn với `.../telemetry/log` (P04 history) và `.../ack` (
    }
    ```
 
-3. **Event Transitions (FW → BE):** `adht/weather/{device_id}/events` (QoS 1, không retain)
+3. **Event Transitions (FW → BE):** `adht/weather/{device_id}/events` (`PubSubClient::publish` gửi ở **QoS 0, không retain** kèm `backlog` retry trên FW khi mất kết nối/publish lỗi; chấp nhận giới hạn không có PUBACK từ broker cho tới khi chuyển sang ESP-MQTT để nâng QoS 1)
+   - *Giới hạn P07:* `backlog` trên firmware hiện nằm ở RAM với dung lượng hữu hạn (`12` bản ghi), nên event có thể mất nếu đầy hàng đợi hoặc ESP32 reboot trước khi gửi; QoS 0 cũng không xác nhận broker đã nhận. Cơ chế này xử lý mất kết nối ngắn trong cùng một lần chạy thiết bị — nếu cần bảo đảm event qua reboot hoặc giao nhận chắc chắn, cần thiết kế hàng đợi lưu bền vững (NVS/LittleFS) và cơ chế xác nhận riêng.
    ```json
    {
      "schema_version": 2,

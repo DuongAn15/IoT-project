@@ -6,6 +6,7 @@
 #include "sensors/sensor_manager.h"
 #include "network/wifi_manager.h"
 #include "network/mqtt_manager.h"
+#include "network/dht_fault_tracker.h"
 #include "display/oled_manager.h"
 #include "storage/storage_manager.h"
 
@@ -273,11 +274,11 @@ void taskNetwork(void *pvParameters) {
             ESP.restart();
         }
 
-        static bool lastPublishedDhtFault = false;
+        static DhtFaultTracker dhtFaultTracker;
         WeatherData currentWeather = sensorMgr.getData();
         bool dhtFault = !currentWeather.dht_ok;
-        if (mqttMgr.isConnected() && dhtFault != lastPublishedDhtFault) {
-            lastPublishedDhtFault = dhtFault;
+        mqttMgr.setSensorHealth(currentWeather.dht_ok, dhtFault);
+        if (dhtFaultTracker.observe(dhtFault)) {
             mqttMgr.publishDeviceStatus(currentWeather.dht_ok, dhtFault);
             mqttMgr.publishEvent(
                 dhtFault ? "SENSOR_FAULT" : "SENSOR_RECOVERED",

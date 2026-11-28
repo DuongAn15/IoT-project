@@ -46,7 +46,14 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
   private readonly seenOrder: string[] = [];
   private readonly v2LogHashes = new Map<string, string>();
   private readonly v2DedupFile?: string;
-  private readonly availabilityByDevice = new Map<string, { bootId?: string; statusSeq: number; lastSeenMs: number; status: 'online' | 'offline' }>();
+  private readonly availabilityByDevice = new Map<string, {
+    bootId?: string;
+    statusSeq: number;
+    lastSeenMs: number;
+    status: 'online' | 'offline';
+    sensorOk?: boolean;
+    dhtFault?: boolean;
+  }>();
   private readonly latestObservedMsByDevice = new Map<string, number>();
 
   constructor(
@@ -453,6 +460,8 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       statusSeq: statusSeq ?? prev?.statusSeq ?? 0,
       lastSeenMs: Math.max(prev?.lastSeenMs ?? 0, observedMs),
       status,
+      sensorOk,
+      dhtFault,
     });
     this.telemetryGateway.broadcastStatus({ ...data, device_id: deviceId, status, sensor_ok: sensorOk, dht_fault: dhtFault }, deviceId);
   }
@@ -461,7 +470,8 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     if (typeof data.device_id === 'string' && data.device_id.trim() && data.device_id.trim() !== deviceId) {
       return;
     }
-    await this.notificationsService?.handleDeviceEvent?.(deviceId, data);
+    const currentAvailability = this.availabilityByDevice.get(deviceId);
+    await this.notificationsService?.handleDeviceEvent?.(deviceId, data, { currentAvailability });
     (this.telemetryGateway as unknown as { broadcastEvent?: (id: string, payload: Record<string, unknown>) => void })
       ?.broadcastEvent?.(deviceId, data);
   }

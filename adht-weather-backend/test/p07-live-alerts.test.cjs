@@ -347,3 +347,101 @@ test('NotificationsService uses per-station thresholds, suppresses DHT alerts on
     await svc.onModuleDestroy();
   }
 });
+
+test('MqttService and NotificationsService suppress stale SENSOR_FAULT push when station is already healthy', async () => {
+  const sent = [];
+  const activeAlerts = new Set();
+  const wsEvents = [];
+  const supabase = {
+    async upsertStationAvailability() { return { applied: true }; },
+    async getStationAvailability() { return { status: 'online', sensor_ok: true, dht_fault: false }; },
+    async claimAlertDelivery({ deviceId, alertType, active }) {
+      const k = `${deviceId}:${alertType}`;
+      if (!active) {
+        activeAlerts.delete(k);
+        return false;
+      }
+      if (activeAlerts.has(k)) return false;
+      activeAlerts.add(k);
+      return true;
+    },
+    async releaseAlertDelivery(deviceId, alertType) {
+      activeAlerts.delete(`${deviceId}:${alertType}`);
+    },
+  };
+
+  const { privateKey } = generateKeyPairSync('rsa', {
+    modulusLength: 2048,
+    privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    publicKeyEncoding: { type: 'spki', format: 'pem' },
+  });
+  const config = {
+    get(key) {
+      if (key === 'firebase.credentialsJson') {
+        return JSON.stringify({
+          project_id: 'test-proj',
+          client_email: 'test@test-proj.iam.gserviceaccount.com',
+          private_key: privateKey,
+        });
+      }
+      return undefined;
+    },
+    getOrThrow(key) {
+      if (key === 'firebase.alertTopic') return 'weather_alerts';
+      if (key === 'thresholds') {
+        return { tempMax: 38, tempMin: 10, humiMax: 90, windMax: 15, rainMax: 30 };
+      }
+      throw new Error(`Missing ${key}`);
+    },
+  };
+
+  const notifications = new NotificationsService(config, supabase);
+  notifications.sendPushNotification = async (title, body, data) => {
+    sent.push({ title, body, data });
+  };
+  const gateway = {
+    broadcastStatus() {},
+    broadcastEvent(id, payload) { wsEvents.push({ id, payload }); },
+  };
+  const mqtt = new MqttService({ get() { return undefined; } }, supabase, gateway, notifications);
+
+  try {
+    // Reconnect status reports sensor is healthy
+    await mqtt.handleMessage('adht/weather/adht_weather_01/status', Buffer.from(JSON.stringify({
+      device_id: 'adht_weather_01',
+      boot_id: 'boot-2',
+      status_seq: 1,
+      status: 'online',
+      sensor_ok: true,
+      dht_fault: false,
+    })));
+
+    // Backlogged SENSOR_FAULT arrives after reconnect -> broadcast as history, NO push, NO active fault alert
+    await mqtt.handleMessage('adht/weather/adht_weather_01/events', Buffer.from(JSON.stringify({
+      device_id: 'adht_weather_01',
+      boot_id: 'boot-2',
+      seq: 1,
+      event_id: 'adht_weather_01:boot-2:1',
+      type: 'SENSOR_FAULT',
+      active: true,
+    })));
+    assert.equal(wsEvents.length, 1);
+    assert.equal(sent.length, 0);
+    assert.equal(activeAlerts.has('adht_weather_01:SENSOR_FAULT'), false);
+
+    // Subsequent SENSOR_RECOVERED clears fault state without sending push
+    await mqtt.handleMessage('adht/weather/adht_weather_01/events', Buffer.from(JSON.stringify({
+      device_id: 'adht_weather_01',
+      boot_id: 'boot-2',
+      seq: 2,
+      event_id: 'adht_weather_01:boot-2:2',
+      type: 'SENSOR_RECOVERED',
+      active: false,
+    })));
+    assert.equal(wsEvents.length, 2);
+    assert.equal(sent.length, 0);
+    assert.equal(activeAlerts.has('adht_weather_01:SENSOR_FAULT'), false);
+  } finally {
+    await notifications.onModuleDestroy();
+  }
+});

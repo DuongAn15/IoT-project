@@ -3,6 +3,7 @@
 
 #include "../config.h"
 #include "../types.h"
+#include "mqtt_backlog.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <PubSubClient.h>
@@ -17,6 +18,7 @@ public:
     void loop();
     bool isConnected();
     bool isLiveLeaseActive() const;
+    void setSensorHealth(bool sensorOk, bool dhtFault);
     void publishTelemetry(const WeatherData &data, int rssi);
     void publishMinuteLog(const MinuteLogSample &sample);
     void publishDeviceStatus(bool sensorOk, bool dhtFault);
@@ -34,12 +36,7 @@ public:
 private:
     static constexpr size_t TELEMETRY_BACKLOG_CAPACITY = 12;
     static constexpr size_t TELEMETRY_PAYLOAD_MAX_BYTES = 896;
-
-    struct BacklogEntry {
-        char topic[72];
-        char payload[TELEMETRY_PAYLOAD_MAX_BYTES];
-        bool retain;
-    };
+    using BacklogQueue = MqttBacklogQueue<TELEMETRY_BACKLOG_CAPACITY, TELEMETRY_PAYLOAD_MAX_BYTES>;
 
     WiFiClientSecure secureClient;
     PubSubClient mqttClient;
@@ -53,11 +50,11 @@ private:
     uint32_t eventSequence;
     bool liveLeaseActive;
     uint32_t liveLeaseExpiresMs;
-    BacklogEntry backlog[TELEMETRY_BACKLOG_CAPACITY];
-    size_t backlogHead;
-    size_t backlogCount;
+    BacklogQueue backlog;
     bool hasPendingStatus;
     char pendingStatusPayload[256];
+    bool lastSensorOk;
+    bool lastDhtFault;
 
     void enqueueBacklog(const char *topic, const char *payload, bool retain = false);
     void flushBacklog();
