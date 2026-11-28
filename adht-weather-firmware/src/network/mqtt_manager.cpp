@@ -22,10 +22,12 @@ MqttManager::MqttManager()
       liveLeaseActive(false),
       liveLeaseExpiresMs(0),
       backlogHead(0),
-      backlogCount(0)
+      backlogCount(0),
+      hasPendingStatus(false)
 {
     memset(bootId, 0, sizeof(bootId));
     memset(backlog, 0, sizeof(backlog));
+    memset(pendingStatusPayload, 0, sizeof(pendingStatusPayload));
 }
 
 void MqttManager::begin() {
@@ -116,7 +118,7 @@ bool MqttManager::isConnected() {
     return mqttClient.connected();
 }
 
-void MqttManager::enqueueBacklog(const char *topic, const char *payload) {
+void MqttManager::enqueueBacklog(const char *topic, const char *payload, bool retain) {
     if (!topic || !payload || payload[0] == '\0') return;
     size_t writeIdx;
     if (backlogCount < TELEMETRY_BACKLOG_CAPACITY) {
@@ -129,12 +131,18 @@ void MqttManager::enqueueBacklog(const char *topic, const char *payload) {
     }
     snprintf(backlog[writeIdx].topic, sizeof(backlog[writeIdx].topic), "%s", topic);
     snprintf(backlog[writeIdx].payload, TELEMETRY_PAYLOAD_MAX_BYTES, "%s", payload);
+    backlog[writeIdx].retain = retain;
 }
 
 void MqttManager::flushBacklog() {
+    if (hasPendingStatus && mqttClient.connected()) {
+        if (mqttClient.publish(TOPIC_DEVICE_STATUS, pendingStatusPayload, true)) {
+            hasPendingStatus = false;
+        }
+    }
     size_t flushed = 0;
     while (backlogCount > 0 && mqttClient.connected() && flushed < 2) {
-        if (!mqttClient.publish(backlog[backlogHead].topic, backlog[backlogHead].payload)) {
+        if (!mqttClient.publish(backlog[backlogHead].topic, backlog[backlogHead].payload, backlog[backlogHead].retain)) {
             break;
         }
         backlogHead = (backlogHead + 1) % TELEMETRY_BACKLOG_CAPACITY;
@@ -463,9 +471,12 @@ void MqttManager::publishDeviceStatus(bool sensorOk, bool dhtFault) {
 
     char buf[256];
     serializeJson(doc, buf, sizeof(buf));
-    // PubSubClient::publish only supports QoS 0 (LWT is QoS 1); queue in backlog if offline or publish fails.
+    // PubSubClient::publish only supports QoS 0 (LWT is QoS 1); keep latest retained status in dedicated slot if offline/failed.
     if (!mqttClient.connected() || !mqttClient.publish(TOPIC_DEVICE_STATUS, buf, true)) {
-        enqueueBacklog(TOPIC_DEVICE_STATUS, buf);
+        snprintf(pendingStatusPayload, sizeof(pendingStatusPayload), "%s", buf);
+        hasPendingStatus = true;
+    } else {
+        hasPendingStatus = false;
     }
 }
 

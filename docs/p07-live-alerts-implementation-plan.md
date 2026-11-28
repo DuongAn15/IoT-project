@@ -56,7 +56,7 @@
 
 Tách biệt hoàn toàn với `.../telemetry/log` (P04 history) và `.../ack` (P06 operations):
 
-1. **Availability / Status (FW → BE):** `adht/weather/{device_id}/status` (QoS 1, retain)
+1. **Availability / Status (FW → BE):** `adht/weather/{device_id}/status` (LWT dùng **QoS 1, retain**; `PubSubClient::publish` gửi ở **QoS 0, retain=true** kèm slot `pendingStatusPayload` riêng trên FW để phát lại có `retain=true` khi reconnect — không bị backlog telemetry ghi đè; nâng lên QoS 1 khi chuyển sang ESP-MQTT)
    ```json
    {
      "schema_version": 2,

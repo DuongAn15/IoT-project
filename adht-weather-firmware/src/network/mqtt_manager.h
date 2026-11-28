@@ -38,6 +38,7 @@ private:
     struct BacklogEntry {
         char topic[72];
         char payload[TELEMETRY_PAYLOAD_MAX_BYTES];
+        bool retain;
     };
 
     WiFiClientSecure secureClient;
@@ -55,8 +56,10 @@ private:
     BacklogEntry backlog[TELEMETRY_BACKLOG_CAPACITY];
     size_t backlogHead;
     size_t backlogCount;
+    bool hasPendingStatus;
+    char pendingStatusPayload[256];
 
-    void enqueueBacklog(const char *topic, const char *payload);
+    void enqueueBacklog(const char *topic, const char *payload, bool retain = false);
     void flushBacklog();
     void flushPendingAcks();
     bool reconnect();
