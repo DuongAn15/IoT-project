@@ -63,6 +63,7 @@ Tách biệt hoàn toàn với `.../telemetry/log` (P04 history) và `.../ack` (
      "device_id": "adht_weather_01",
      "deployment_id": "dep-001",
      "boot_id": "a1b2c3d4...",
+     "boot_counter": 12,
      "status_seq": 3,
      "status": "online",
      "sensor_ok": true,
@@ -77,9 +78,11 @@ Tách biệt hoàn toàn với `.../telemetry/log` (P04 history) và `.../ack` (
    {
      "active": true,
      "lease_ttl_sec": 45,
-     "interval_ms": 5000
+     "interval_ms": 5000,
+     "lease_version": 123
    }
    ```
+   `lease_version` chỉ lấy từ RPC database (kể cả lệnh phát lại sau broker reconnect). RPC khóa theo `device_id` trước khi thay đổi lease/đếm viewer và cấp version; firmware bỏ qua lệnh có version cũ. Khi RPC lỗi, backend không phát lệnh live với version tự tạo.
 
 3. **Event Transitions (FW → BE):** `adht/weather/{device_id}/events` (`PubSubClient::publish` gửi ở **QoS 0, không retain** kèm `backlog` retry trên FW khi mất kết nối/publish lỗi; chấp nhận giới hạn không có PUBACK từ broker cho tới khi chuyển sang ESP-MQTT để nâng QoS 1)
    - *Giới hạn P07:* `backlog` trên firmware hiện nằm ở RAM với dung lượng hữu hạn (`12` bản ghi), nên event có thể mất nếu đầy hàng đợi hoặc ESP32 reboot trước khi gửi; QoS 0 cũng không xác nhận broker đã nhận. Cơ chế này xử lý mất kết nối ngắn trong cùng một lần chạy thiết bị — nếu cần bảo đảm event qua reboot hoặc giao nhận chắc chắn, cần thiết kế hàng đợi lưu bền vững (NVS/LittleFS) và cơ chế xác nhận riêng.
@@ -160,6 +163,19 @@ Tách biệt hoàn toàn với `.../telemetry/log` (P04 history) và `.../ack` (
 ---
 
 ## 5. Kế hoạch triển khai theo chặng & Rollout
+
+### Thay trạm hoặc xóa NVS
+
+`boot_counter` nằm trong NVS. Nếu xóa flash/NVS hoặc thay ESP32 nhưng giữ `device_id`, phải cấp `DEPLOYMENT_ID` mới cho firmware, dừng phiên thiết bị cũ và xóa retained status của phiên cũ trên broker. Trong Supabase SQL editor, sau khi kiểm tra đúng `device_id` và deployment cũ, chạy một transaction có điều kiện:
+
+```sql
+UPDATE public.station_availability
+SET deployment_id = 'NEW_DEPLOYMENT_ID', boot_id = NULL, boot_counter = NULL,
+    status_seq = 0, status = 'offline', last_seen_at = NULL, updated_at = now()
+WHERE device_id = 'TARGET_DEVICE_ID' AND deployment_id = 'OLD_DEPLOYMENT_ID';
+```
+
+Xác nhận đúng một hàng được cập nhật, sau đó restart backend để xóa cache status trong RAM và khởi động thiết bị với deployment mới. RPC sẽ từ chối status mang deployment cũ. Không tự động chấp nhận counter bị lùi, vì không phân biệt được thiết bị vừa cấp lại với bản tin boot cũ đến muộn.
 
 1. **Chặng 1 — SQL & Backend:**
    - Tạo `docs/p07-live-alerts-migration.sql` và chạy trên Supabase.

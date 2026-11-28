@@ -5,6 +5,8 @@ import type { Device } from '../devices/types/device.types';
 import type { OperationRecord, StationConfigSnapshot } from '../devices/device-operations.service';
 import type { DerivedMinuteLogRecord } from '../telemetry/minute-log-v2';
 
+export type LiveLeaseRpcResult = number | { activeCount: number; leaseVersion?: number };
+
 export interface WeatherRecord {
   device_id: string | null;
   temp: number;
@@ -159,6 +161,7 @@ export class SupabaseService {
     deviceId: string;
     deploymentId?: string;
     bootId?: string;
+    bootCounter?: number;
     statusSeq?: number;
     status: 'online' | 'offline';
     sensorOk?: boolean;
@@ -169,6 +172,7 @@ export class SupabaseService {
       p_device: args.deviceId,
       p_deployment: args.deploymentId ?? null,
       p_boot_id: args.bootId ?? null,
+      p_boot_counter: args.bootCounter ?? null,
       p_status_seq: args.statusSeq ?? null,
       p_status: args.status,
       p_sensor_ok: args.sensorOk ?? null,
@@ -204,7 +208,7 @@ export class SupabaseService {
     };
   }
 
-  async countActiveLiveLeases(deviceId: string): Promise<number> {
+  async countActiveLiveLeases(deviceId: string): Promise<LiveLeaseRpcResult> {
     const { data, error } = await this.client.rpc('count_active_live_leases', {
       p_device: deviceId,
     });
@@ -212,8 +216,14 @@ export class SupabaseService {
       this.logger.warn(`Failed to count live leases: ${this.describeError(error)}`);
       throw new Error('Unable to count live leases');
     }
-    if (typeof data !== 'number') throw new Error('Invalid live lease count');
-    return data;
+    if (typeof data === 'number') return data;
+    if (data && typeof data === 'object' && typeof data.active_count === 'number') {
+      return {
+        activeCount: data.active_count,
+        leaseVersion: typeof data.lease_version === 'number' ? data.lease_version : undefined,
+      };
+    }
+    throw new Error('Invalid live lease count');
   }
 
   async releaseAlertDelivery(deviceId: string, alertType: string, claimToken: string): Promise<void> {
@@ -227,7 +237,7 @@ export class SupabaseService {
     }
   }
 
-  async acquireLiveLease(deviceId: string, viewerId: string, ttlSec = 45): Promise<number> {
+  async acquireLiveLease(deviceId: string, viewerId: string, ttlSec = 45): Promise<LiveLeaseRpcResult> {
     const { data, error } = await this.client.rpc('acquire_live_lease', {
       p_device: deviceId,
       p_viewer: viewerId,
@@ -235,12 +245,19 @@ export class SupabaseService {
     });
     if (error) {
       this.logger.warn(`Failed to acquire live lease: ${this.describeError(error)}`);
-      return 1;
+      throw new Error('Unable to acquire live lease');
     }
-    return typeof data === 'number' ? data : 1;
+    if (typeof data === 'number') return data;
+    if (data && typeof data === 'object' && typeof data.active_count === 'number') {
+      return {
+        activeCount: data.active_count,
+        leaseVersion: typeof data.lease_version === 'number' ? data.lease_version : undefined,
+      };
+    }
+    throw new Error('Invalid live lease count');
   }
 
-  async releaseLiveLease(deviceId: string, viewerId: string): Promise<number> {
+  async releaseLiveLease(deviceId: string, viewerId: string): Promise<LiveLeaseRpcResult> {
     const { data, error } = await this.client.rpc('release_live_lease', {
       p_device: deviceId,
       p_viewer: viewerId,
@@ -249,8 +266,14 @@ export class SupabaseService {
       this.logger.warn(`Failed to release live lease: ${this.describeError(error)}`);
       throw new Error('Unable to release live lease');
     }
-    if (typeof data !== 'number') throw new Error('Invalid live lease count');
-    return data;
+    if (typeof data === 'number') return data;
+    if (data && typeof data === 'object' && typeof data.active_count === 'number') {
+      return {
+        activeCount: data.active_count,
+        leaseVersion: typeof data.lease_version === 'number' ? data.lease_version : undefined,
+      };
+    }
+    throw new Error('Invalid live lease count');
   }
 
   async claimAlertDelivery(args: {

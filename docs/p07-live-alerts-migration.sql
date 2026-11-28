@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS public.station_availability (
   device_id text PRIMARY KEY REFERENCES public.devices(device_id) ON DELETE RESTRICT,
   deployment_id text,
   boot_id text,
+  boot_counter bigint,
   status_seq integer NOT NULL DEFAULT 0,
   status text NOT NULL DEFAULT 'offline' CHECK (status IN ('online', 'offline')),
   sensor_ok boolean NOT NULL DEFAULT true,
@@ -23,6 +24,8 @@ CREATE TABLE IF NOT EXISTS public.live_leases (
   PRIMARY KEY (device_id, viewer_id)
 );
 CREATE INDEX IF NOT EXISTS live_leases_expires_idx ON public.live_leases(expires_at);
+CREATE SEQUENCE IF NOT EXISTS public.live_lease_version_seq AS bigint;
+ALTER TABLE public.station_availability ADD COLUMN IF NOT EXISTS boot_counter bigint;
 
 CREATE TABLE IF NOT EXISTS public.alert_deliveries (
   device_id text NOT NULL REFERENCES public.devices(device_id) ON DELETE RESTRICT,
@@ -46,6 +49,7 @@ REVOKE ALL ON public.station_availability, public.live_leases, public.alert_deli
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.station_availability, public.live_leases, public.alert_deliveries
   TO service_role;
 
+DROP FUNCTION IF EXISTS public.upsert_station_availability(text,text,text,integer,text,boolean,boolean,timestamptz);
 CREATE OR REPLACE FUNCTION public.upsert_station_availability(
   p_device text,
   p_deployment text,
@@ -54,7 +58,8 @@ CREATE OR REPLACE FUNCTION public.upsert_station_availability(
   p_status text,
   p_sensor_ok boolean DEFAULT NULL,
   p_dht_fault boolean DEFAULT NULL,
-  p_observed_at timestamptz DEFAULT NULL
+  p_observed_at timestamptz DEFAULT NULL,
+  p_boot_counter bigint DEFAULT NULL
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE existing_row public.station_availability%ROWTYPE;
 DECLARE result_row public.station_availability%ROWTYPE;
@@ -66,27 +71,42 @@ BEGIN
 
   effective_observed_at := coalesce(p_observed_at, now());
 
+  -- Serialize the first insert as well as updates for this device; FOR UPDATE cannot lock a missing row.
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_device, 0));
   SELECT * INTO existing_row FROM public.station_availability WHERE device_id = p_device FOR UPDATE;
   IF FOUND THEN
+    IF existing_row.deployment_id IS NOT NULL AND p_deployment IS DISTINCT FROM existing_row.deployment_id THEN
+      RETURN jsonb_build_object('applied', false, 'reason', 'deployment_mismatch');
+    END IF;
+    IF p_boot_counter IS NOT NULL AND p_boot_counter > 0 AND existing_row.boot_counter IS NOT NULL
+       AND existing_row.boot_counter > 0 AND p_boot_counter < existing_row.boot_counter THEN
+      RETURN jsonb_build_object('applied', false, 'reason', 'stale_boot_counter');
+    END IF;
     IF p_status_seq IS NOT NULL AND existing_row.boot_id IS NOT NULL AND p_boot_id IS NOT NULL
        AND existing_row.boot_id = p_boot_id AND p_status_seq < existing_row.status_seq THEN
       RETURN jsonb_build_object('applied', false, 'reason', 'stale_status_seq');
     END IF;
-    IF existing_row.boot_id IS NOT NULL AND p_boot_id IS NOT NULL AND existing_row.boot_id <> p_boot_id THEN
+    IF existing_row.boot_id IS NOT NULL AND p_boot_id IS NOT NULL AND existing_row.boot_id <> p_boot_id
+       AND NOT (p_boot_counter IS NOT NULL AND p_boot_counter > 0 AND existing_row.boot_counter IS NOT NULL
+         AND existing_row.boot_counter > 0 AND p_boot_counter > existing_row.boot_counter) THEN
       IF p_observed_at IS NULL AND existing_row.status = 'online' THEN
         RETURN jsonb_build_object('applied', false, 'reason', 'stale_boot_untrusted_time');
       END IF;
       IF p_observed_at IS NOT NULL AND existing_row.last_seen_at IS NOT NULL AND p_observed_at < existing_row.last_seen_at THEN
         RETURN jsonb_build_object('applied', false, 'reason', 'stale_boot_status');
       END IF;
+      IF p_observed_at IS NOT NULL AND existing_row.last_seen_at IS NOT NULL
+         AND p_observed_at = existing_row.last_seen_at AND p_status = existing_row.status THEN
+        RETURN jsonb_build_object('applied', false, 'reason', 'ambiguous_boot_status');
+      END IF;
     END IF;
   END IF;
 
   INSERT INTO public.station_availability (
-    device_id, deployment_id, boot_id, status_seq, status, sensor_ok, dht_fault, last_seen_at, updated_at
+    device_id, deployment_id, boot_id, boot_counter, status_seq, status, sensor_ok, dht_fault, last_seen_at, updated_at
   )
   VALUES (
-    p_device, p_deployment, p_boot_id,
+    p_device, p_deployment, p_boot_id, nullif(p_boot_counter, 0),
     greatest(
       coalesce(
         p_status_seq,
@@ -100,6 +120,7 @@ BEGIN
   ON CONFLICT (device_id) DO UPDATE SET
     deployment_id = coalesce(EXCLUDED.deployment_id, public.station_availability.deployment_id),
     boot_id = coalesce(EXCLUDED.boot_id, public.station_availability.boot_id),
+    boot_counter = coalesce(EXCLUDED.boot_counter, public.station_availability.boot_counter),
     status_seq = CASE
       WHEN public.station_availability.boot_id IS DISTINCT FROM EXCLUDED.boot_id
         THEN EXCLUDED.status_seq
@@ -115,13 +136,17 @@ BEGIN
   RETURN jsonb_build_object('applied', true, 'availability', to_jsonb(result_row));
 END $$;
 
+DROP FUNCTION IF EXISTS public.acquire_live_lease(text,text,integer);
 CREATE OR REPLACE FUNCTION public.acquire_live_lease(
   p_device text,
   p_viewer text,
   p_ttl_sec integer DEFAULT 45
-) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE active_count integer;
+DECLARE lease_version bigint;
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_device, 0));
+  lease_version := nextval('public.live_lease_version_seq');
   DELETE FROM public.live_leases WHERE device_id = p_device AND expires_at <= now();
   INSERT INTO public.live_leases (device_id, viewer_id, expires_at, updated_at)
   VALUES (p_device, p_viewer, now() + make_interval(secs => greatest(p_ttl_sec, 5)), now())
@@ -129,28 +154,36 @@ BEGIN
     expires_at = EXCLUDED.expires_at,
     updated_at = now();
   SELECT count(*)::integer INTO active_count FROM public.live_leases WHERE device_id = p_device AND expires_at > now();
-  RETURN active_count;
+  RETURN jsonb_build_object('active_count', active_count, 'lease_version', lease_version);
 END $$;
 
+DROP FUNCTION IF EXISTS public.release_live_lease(text,text);
 CREATE OR REPLACE FUNCTION public.release_live_lease(
   p_device text,
   p_viewer text
-) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE active_count integer;
+DECLARE lease_version bigint;
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_device, 0));
+  lease_version := nextval('public.live_lease_version_seq');
   DELETE FROM public.live_leases WHERE device_id = p_device AND (viewer_id = p_viewer OR expires_at <= now());
   SELECT count(*)::integer INTO active_count FROM public.live_leases WHERE device_id = p_device AND expires_at > now();
-  RETURN active_count;
+  RETURN jsonb_build_object('active_count', active_count, 'lease_version', lease_version);
 END $$;
 
+DROP FUNCTION IF EXISTS public.count_active_live_leases(text);
 CREATE OR REPLACE FUNCTION public.count_active_live_leases(
   p_device text
-) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE active_count integer;
+DECLARE lease_version bigint;
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_device, 0));
+  lease_version := nextval('public.live_lease_version_seq');
   DELETE FROM public.live_leases WHERE device_id = p_device AND expires_at <= now();
   SELECT count(*)::integer INTO active_count FROM public.live_leases WHERE device_id = p_device AND expires_at > now();
-  RETURN active_count;
+  RETURN jsonb_build_object('active_count', active_count, 'lease_version', lease_version);
 END $$;
 
 DROP FUNCTION IF EXISTS public.claim_alert_delivery(text,text,boolean,integer,text);
@@ -210,7 +243,7 @@ BEGIN
 END $$;
 
 REVOKE ALL ON FUNCTION
-  public.upsert_station_availability(text,text,text,integer,text,boolean,boolean,timestamptz),
+  public.upsert_station_availability(text,text,text,integer,text,boolean,boolean,timestamptz,bigint),
   public.acquire_live_lease(text,text,integer),
   public.release_live_lease(text,text),
   public.count_active_live_leases(text),
@@ -219,7 +252,7 @@ REVOKE ALL ON FUNCTION
   FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION
-  public.upsert_station_availability(text,text,text,integer,text,boolean,boolean,timestamptz),
+  public.upsert_station_availability(text,text,text,integer,text,boolean,boolean,timestamptz,bigint),
   public.acquire_live_lease(text,text,integer),
   public.release_live_lease(text,text),
   public.count_active_live_leases(text),

@@ -39,26 +39,27 @@ test('LiveLeaseService reference-counts viewers and sweeps expired leases', asyn
 
 test('LiveLeaseService does not stop live stream when another instance still holds an active lease', async () => {
   const sharedLeases = new Map();
+  let version = 0;
   const sharedDb = {
     async acquireLiveLease(deviceId, viewerId, ttlSec) {
       const m = sharedLeases.get(deviceId) ?? new Map();
       m.set(viewerId, Date.now() + ttlSec * 1000);
       sharedLeases.set(deviceId, m);
-      return m.size;
+      return { activeCount: m.size, leaseVersion: ++version };
     },
     async releaseLiveLease(deviceId, viewerId) {
       const m = sharedLeases.get(deviceId);
       if (m) m.delete(viewerId);
-      return m?.size ?? 0;
+      return { activeCount: m?.size ?? 0, leaseVersion: ++version };
     },
     async countActiveLiveLeases(deviceId) {
       const m = sharedLeases.get(deviceId);
-      if (!m) return 0;
+      if (!m) return { activeCount: 0, leaseVersion: ++version };
       const now = Date.now();
       for (const [k, exp] of m.entries()) {
         if (exp <= now) m.delete(k);
       }
-      return m.size;
+      return { activeCount: m.size, leaseVersion: ++version };
     },
   };
 
@@ -93,21 +94,25 @@ test('LiveLeaseService does not stop live stream when another instance still hol
 test('LiveLeaseService refreshes firmware TTL for two viewers and restores it after broker reconnect', async () => {
   const viewers = new Set();
   const published = [];
+  let version = 0;
   const db = {
-    async acquireLiveLease(_device, viewer) { viewers.add(viewer); return viewers.size; },
-    async releaseLiveLease(_device, viewer) { viewers.delete(viewer); return viewers.size; },
+    async acquireLiveLease(_device, viewer) { viewers.add(viewer); return { activeCount: viewers.size, leaseVersion: ++version }; },
+    async releaseLiveLease(_device, viewer) { viewers.delete(viewer); return { activeCount: viewers.size, leaseVersion: ++version }; },
+    async countActiveLiveLeases() { return { activeCount: viewers.size, leaseVersion: ++version }; },
   };
   const lease = new LiveLeaseService(db);
-  lease.setPublishHandler((_device, payload) => { published.push(payload.active); return true; });
+  lease.setPublishHandler((_device, payload) => { published.push(payload); return true; });
   try {
     await lease.acquireLease('station', 'viewer-1');
     await lease.acquireLease('station', 'viewer-2');
-    assert.deepEqual(published, [true]);
+    assert.deepEqual(published.map(p => p.active), [true]);
     await lease.renewLease('station', 'viewer-1');
     await lease.renewLease('station', 'viewer-2');
-    assert.deepEqual(published, [true, true, true]);
+    assert.deepEqual(published.map(p => p.active), [true, true, true]);
     await lease.republishActiveLeases();
-    assert.deepEqual(published, [true, true, true, true]);
+    assert.deepEqual(published.map(p => p.active), [true, true, true, true]);
+    await lease.renewLease('station', 'viewer-1');
+    assert.deepEqual(published.map(p => p.lease_version), [1, 3, 4, 5, 6]);
   } finally {
     lease.onModuleDestroy();
   }
@@ -116,7 +121,7 @@ test('LiveLeaseService refreshes firmware TTL for two viewers and restores it af
 test('LiveLeaseService does not deactivate on an unknown shared viewer count', async () => {
   const sent = [];
   const db = {
-    async acquireLiveLease() { return 1; },
+    async acquireLiveLease() { return { activeCount: 1, leaseVersion: 1 }; },
     async releaseLiveLease() { throw new Error('db_unavailable'); },
     async countActiveLiveLeases() { throw new Error('db_unavailable'); },
   };
@@ -131,6 +136,49 @@ test('LiveLeaseService does not deactivate on an unknown shared viewer count', a
     assert.deepEqual(sent, [true, true]);
   } finally {
     lease.onModuleDestroy();
+  }
+});
+
+test('LiveLeaseService versions lease commands so a delayed deactivate cannot beat a newer viewer', async () => {
+  const shared = new Set();
+  let version = 0;
+  const firstCommands = [];
+  const secondCommands = [];
+  let releaseDeactivate;
+  let deactivateStarted;
+  const deactivateGate = new Promise((resolve) => { releaseDeactivate = resolve; });
+  const deactivateStartedGate = new Promise((resolve) => { deactivateStarted = resolve; });
+  const db = {
+    async acquireLiveLease(_device, viewer) { shared.add(viewer); return { activeCount: shared.size, leaseVersion: ++version }; },
+    async releaseLiveLease(_device, viewer) { shared.delete(viewer); return { activeCount: shared.size, leaseVersion: ++version }; },
+  };
+  const first = new LiveLeaseService(db);
+  const second = new LiveLeaseService(db);
+  first.setPublishHandler(async (_device, payload) => {
+    if (!payload.active) {
+      deactivateStarted();
+      await deactivateGate;
+    }
+    firstCommands.push(payload);
+    return true;
+  });
+  second.setPublishHandler((_device, payload) => {
+    secondCommands.push(payload);
+    return true;
+  });
+  try {
+    await first.acquireLease('station', 'viewer-a');
+    const release = first.releaseLease('station', 'viewer-a');
+    await deactivateStartedGate;
+    await second.acquireLease('station', 'viewer-b');
+    releaseDeactivate();
+    await release;
+    assert.equal(shared.size, 1);
+    assert.ok(firstCommands[0].lease_version < secondCommands[0].lease_version);
+    assert.ok(firstCommands.at(-1).lease_version < secondCommands[0].lease_version);
+  } finally {
+    first.onModuleDestroy();
+    second.onModuleDestroy();
   }
 });
 
@@ -280,16 +328,17 @@ test('MqttService guards stale status/telemetry and routes sensor fault events',
   assert.equal(statusBroadcasts[4].data.dht_fault, false);
 
   // Out-of-order older telemetry does not overwrite newer WS current AND does not trigger alert
+  const currentSec = Math.floor(Date.now() / 1000);
   await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', Buffer.from(JSON.stringify({
     device_id: 'adht_weather_01',
     temp: 26, humi: 70, rain_rate: 0, rain_total: 0, wind_speed: 2,
-    timestamp: 2000,
+    timestamp: currentSec,
     dht_ok: false,
   })));
   await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', Buffer.from(JSON.stringify({
     device_id: 'adht_weather_01',
     temp: 45, humi: 95, rain_rate: 50, rain_total: 0, wind_speed: 25,
-    timestamp: 1000,
+    timestamp: currentSec - 1,
   })));
   assert.equal(telemetryBroadcasts.length, 1);
   assert.equal(alertCalls.length, 1);
@@ -674,12 +723,12 @@ test('MqttService skips live broadcast and alerts for out-of-order sequence or a
   assert.equal(broadcasts.length, 1);
   assert.equal(alerts.length, 1);
 
-  // 2. Older sequence seq=9 in same boot (no timestamp) -> saved to DB, NOT broadcast/alerted
+  // 2. Older sequence seq=9 in same boot (no timestamp) -> ignored because it cannot be dated safely
   await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', Buffer.from(JSON.stringify({
     device_id: 'adht_weather_01', boot_id: 'boot-1', sequence: 9, sample_id: 'adht_weather_01:boot-1:9',
     temp: 45, humi: 60, wind_speed: 1, rain_rate: 0, rain_total: 0,
   })));
-  assert.equal(saved.length, 2);
+  assert.equal(saved.length, 1);
   assert.equal(broadcasts.length, 1);
   assert.equal(alerts.length, 1);
 
@@ -689,12 +738,13 @@ test('MqttService skips live broadcast and alerts for out-of-order sequence or a
     device_id: 'adht_weather_01', boot_id: 'boot-1', sequence: 11, sample_id: 'adht_weather_01:boot-1:11',
     timestamp: staleSec, temp: 46, humi: 60, wind_speed: 1, rain_rate: 0, rain_total: 0,
   })));
-  assert.equal(saved.length, 3);
+  assert.equal(saved.length, 2);
+  assert.equal(saved[1].recorded_at, new Date(staleSec * 1000).toISOString());
   assert.equal(broadcasts.length, 1);
   assert.equal(alerts.length, 1);
 });
 
-test('MqttService stores old-boot telemetry without publishing it as current when timestamp is absent', async () => {
+test('MqttService ignores old-boot telemetry without timestamp', async () => {
   const saved = [];
   const broadcasts = [];
   const alerts = [];
@@ -714,7 +764,7 @@ test('MqttService stores old-boot telemetry without publishing it as current whe
     device_id: 'station', boot_id: 'old', sequence: 1, sample_id: 'station:old:1',
     temp: 45, humi: 60, wind_speed: 1, rain_rate: 0, rain_total: 0,
   })));
-  assert.equal(saved.length, 1);
+  assert.equal(saved.length, 0);
   assert.equal(broadcasts.length, 0);
   assert.equal(alerts.length, 0);
 });
@@ -775,6 +825,60 @@ test('MqttService rejects delayed online/old without observed_at and keeps boot=
   })));
   assert.equal(telemetryBroadcasts.length, 1);
   assert.equal(alerts.length, 1);
+});
+
+test('MqttService rejects same-time replay from another online boot', async () => {
+  const statuses = [];
+  const now = new Date(Date.now()).toISOString();
+  const mqtt = new MqttService(
+    { get() { return undefined; } },
+    { async upsertStationAvailability() { return { applied: true }; } },
+    { broadcastStatus(data) { statuses.push(data.boot_id); } },
+    {},
+  );
+  const makeStatus = (boot) => ({
+    device_id: 'station', boot_id: boot, status_seq: 1, status: 'online', observed_at: now,
+  });
+  await mqtt.handleMessage('adht/weather/station/status', Buffer.from(JSON.stringify(makeStatus('boot-new'))));
+  await mqtt.handleMessage('adht/weather/station/status', Buffer.from(JSON.stringify(makeStatus('boot-old'))));
+  assert.deepEqual(statuses, ['boot-new']);
+});
+
+test('MqttService accepts newer boot after LWT in same second and rejects old boot replay', async () => {
+  const statuses = [];
+  const observed = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString();
+  const mqtt = new MqttService(
+    { get() { return undefined; } },
+    { async upsertStationAvailability() { return { applied: true }; } },
+    { broadcastStatus(data) { statuses.push([data.boot_id, data.status]); } },
+    {},
+  );
+  const send = async payload => mqtt.handleMessage('adht/weather/station/status', Buffer.from(JSON.stringify({device_id:'station', ...payload})));
+  await send({boot_id:'old', boot_counter:1, status_seq:1, status:'online', observed_at:observed});
+  await send({boot_id:'old', boot_counter:1, status:'offline'});
+  await send({boot_id:'new', boot_counter:2, status_seq:1, status:'online', observed_at:observed});
+  await send({boot_id:'old', boot_counter:1, status_seq:9, status:'online', observed_at:observed});
+  assert.deepEqual(statuses, [['old','online'], ['old','offline'], ['new','online']]);
+});
+
+test('telemetry arriving after LWT cannot revive the station or trigger alerts', async () => {
+  const emitted = [];
+  const mqtt = new MqttService(
+    { get(key) { return key === 'auth.v2CutoverEnabled' ? true : undefined; } },
+    { async upsertStationAvailability() { return { applied: true }; } },
+    { broadcastStatus(data) { emitted.push(data.status); }, broadcastTelemetry() { emitted.push('telemetry'); } },
+    { async checkAndAlert() { emitted.push('alert'); } },
+  );
+  const send = (topic, payload) => mqtt.handleMessage(topic, Buffer.from(JSON.stringify(payload)));
+  await send('adht/weather/station/status', { device_id:'station', boot_id:'boot-1', boot_counter:1, status_seq:1, status:'online' });
+  await send('adht/weather/station/status', { device_id:'station', boot_id:'boot-1', boot_counter:1, status:'offline' });
+  await send('adht/weather/station/telemetry', { device_id:'station', boot_id:'boot-1', sequence:1,
+    sample_id:'station:boot-1:1', temp:30, humi:60, rain_rate:0, rain_total:0, wind_speed:1 });
+  assert.deepEqual(emitted, ['online', 'offline']);
+  await send('adht/weather/station/status', { device_id:'station', boot_id:'boot-1', boot_counter:1, status_seq:2, status:'online' });
+  await send('adht/weather/station/telemetry', { device_id:'station', boot_id:'boot-1', sequence:2,
+    sample_id:'station:boot-1:2', temp:30, humi:60, rain_rate:0, rain_total:0, wind_speed:1 });
+  assert.deepEqual(emitted, ['online', 'offline', 'online', 'telemetry', 'alert']);
 });
 
 test('SupabaseService & MqttService do not update RAM or broadcast WS when availability RPC fails or rejects', async () => {
@@ -840,4 +944,22 @@ test('MqttService ignores future telemetry timestamps so subsequent valid live s
   assert.equal(broadcasts.length, 1);
   assert.equal(broadcasts[0].temp, 39);
   assert.equal(alerts.length, 1);
+});
+
+test('MqttService rejects invalid epoch timestamps instead of alerting', async () => {
+  const broadcasts = [];
+  const alerts = [];
+  const mqtt = new MqttService(
+    { get() { return undefined; } },
+    { async saveTelemetry() { throw new Error('must_not_persist'); } },
+    { broadcastTelemetry(t) { broadcasts.push(t); } },
+    { async checkAndAlert(t) { alerts.push(t); } },
+  );
+  await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', Buffer.from(JSON.stringify({
+    device_id: 'adht_weather_01', boot_id: 'boot-1', sequence: 1,
+    sample_id: 'adht_weather_01:boot-1:1', timestamp: 0,
+    temp: 45, humi: 70, wind_speed: 2, rain_rate: 0, rain_total: 0,
+  })));
+  assert.equal(broadcasts.length, 0);
+  assert.equal(alerts.length, 0);
 });

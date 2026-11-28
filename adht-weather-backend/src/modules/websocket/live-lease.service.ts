@@ -5,6 +5,7 @@ export interface LiveLeasePayload {
   active: boolean;
   lease_ttl_sec: number;
   interval_ms: number;
+  lease_version: number;
 }
 
 @Injectable()
@@ -16,6 +17,7 @@ export class LiveLeaseService implements OnModuleDestroy {
   private readonly logger = new Logger(LiveLeaseService.name);
   private readonly leasesByDevice = new Map<string, Map<string, number>>();
   private readonly viewerDevices = new Map<string, Set<string>>();
+  private localVersion = 0;
   private readonly sweepTimer: ReturnType<typeof setInterval>;
   private publishHandler?: (deviceId: string, payload: LiveLeasePayload) => Promise<boolean> | boolean;
 
@@ -50,18 +52,22 @@ export class LiveLeaseService implements OnModuleDestroy {
 
     let activeCount = map.size;
     let shouldNotify = prevCount === 0 || isRenewal;
+    if (!this.supabaseService && shouldNotify) {
+      await this.notifyDevice(id, true, ttlSec, ++this.localVersion);
+    }
     if (typeof this.supabaseService?.acquireLiveLease === 'function') {
       try {
-        activeCount = await this.supabaseService.acquireLiveLease(id, viewerId, ttlSec);
+        const result = await this.supabaseService.acquireLiveLease(id, viewerId, ttlSec);
+        const leaseVersion = typeof result === 'number' ? undefined : result.leaseVersion;
+        activeCount = typeof result === 'number' ? result : result.activeCount;
         shouldNotify = activeCount > 0 && (activeCount === 1 || isRenewal);
+        if (shouldNotify && leaseVersion !== undefined) await this.notifyDevice(id, true, ttlSec, leaseVersion);
+        return activeCount;
       } catch (error) {
         this.logger.warn(`Failed to persist live lease for ${id}: ${String(error)}`);
       }
     }
 
-    if (shouldNotify) {
-      await this.notifyDevice(id, true, ttlSec);
-    }
     return activeCount;
   }
 
@@ -89,18 +95,22 @@ export class LiveLeaseService implements OnModuleDestroy {
     }
 
     let remaining = this.leasesByDevice.get(id)?.size ?? 0;
-    let countConfirmed = true;
     if (typeof this.supabaseService?.releaseLiveLease === 'function') {
       try {
-        remaining = await this.supabaseService.releaseLiveLease(id, viewerId);
+        const result = await this.supabaseService.releaseLiveLease(id, viewerId);
+        const leaseVersion = typeof result === 'number' ? undefined : result.leaseVersion;
+        remaining = typeof result === 'number' ? result : result.activeCount;
+        if (prevCount > 0 && remaining === 0 && leaseVersion !== undefined) {
+          await this.notifyDevice(id, false, 0, leaseVersion);
+        }
+        return remaining;
       } catch (error) {
-        countConfirmed = false;
         this.logger.warn(`Failed to release live lease for ${id}: ${String(error)}`);
       }
     }
 
-    if (prevCount > 0 && remaining === 0 && countConfirmed) {
-      await this.notifyDevice(id, false, 0);
+    if (!this.supabaseService && prevCount > 0 && remaining === 0) {
+      await this.notifyDevice(id, false, 0, ++this.localVersion);
     }
     return remaining;
   }
@@ -125,18 +135,21 @@ export class LiveLeaseService implements OnModuleDestroy {
       const afterSize = this.leasesByDevice.get(deviceId)?.size ?? 0;
       if (prevSize > 0 && afterSize === 0) {
         let sharedActive = 0;
+        let sharedLeaseVersion: number | undefined;
         let countConfirmed = true;
         if (typeof this.supabaseService?.countActiveLiveLeases === 'function') {
           try {
-            sharedActive = await this.supabaseService.countActiveLiveLeases(deviceId);
+            const result = await this.supabaseService.countActiveLiveLeases(deviceId);
+            sharedActive = typeof result === 'number' ? result : result.activeCount;
+            sharedLeaseVersion = typeof result === 'number' ? undefined : result.leaseVersion;
           } catch (error) {
             countConfirmed = false;
             this.logger.warn(`Failed to check shared live leases for ${deviceId}: ${String(error)}`);
           }
         }
-        if (sharedActive === 0 && countConfirmed) {
+        if (sharedActive === 0 && countConfirmed && (sharedLeaseVersion !== undefined || !this.supabaseService)) {
           deactivated.push(deviceId);
-          await this.notifyDevice(deviceId, false, 0);
+          await this.notifyDevice(deviceId, false, 0, sharedLeaseVersion ?? ++this.localVersion);
         }
       }
     }
@@ -144,10 +157,18 @@ export class LiveLeaseService implements OnModuleDestroy {
   }
 
   async republishActiveLeases(): Promise<void> {
-    for (const [deviceId, viewers] of this.leasesByDevice) {
+    for (const [deviceId, viewers] of [...this.leasesByDevice]) {
       this.pruneDeviceInMemory(deviceId, Date.now());
       if (viewers.size > 0) {
-        await this.notifyDevice(deviceId, true, LiveLeaseService.DEFAULT_TTL_SEC);
+        if (typeof this.supabaseService?.countActiveLiveLeases !== 'function') continue;
+        try {
+          const result = await this.supabaseService.countActiveLiveLeases(deviceId);
+          if (typeof result !== 'number' && result.activeCount > 0 && result.leaseVersion !== undefined) {
+            await this.notifyDevice(deviceId, true, LiveLeaseService.DEFAULT_TTL_SEC, result.leaseVersion);
+          }
+        } catch (error) {
+          this.logger.warn(`Failed to republish live lease for ${deviceId}: ${String(error)}`);
+        }
       }
     }
   }
@@ -168,13 +189,14 @@ export class LiveLeaseService implements OnModuleDestroy {
     }
   }
 
-  private async notifyDevice(deviceId: string, active: boolean, ttlSec: number): Promise<void> {
-    if (!this.publishHandler) return;
+  private async notifyDevice(deviceId: string, active: boolean, ttlSec: number, leaseVersion: number): Promise<void> {
+    if (!this.publishHandler || !Number.isSafeInteger(leaseVersion) || leaseVersion <= 0) return;
     try {
       await this.publishHandler(deviceId, {
         active,
         lease_ttl_sec: ttlSec,
         interval_ms: LiveLeaseService.LIVE_INTERVAL_MS,
+        lease_version: leaseVersion,
       });
     } catch (error) {
       this.logger.warn(`Failed to publish live lease (${active}) for ${deviceId}: ${String(error)}`);
