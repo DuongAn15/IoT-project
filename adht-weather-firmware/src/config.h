@@ -73,9 +73,12 @@
 #define TOPIC_TELEMETRY         "adht/weather/" DEVICE_ID "/telemetry"
 #define TOPIC_TELEMETRY_LOG     "adht/weather/" DEVICE_ID "/telemetry/log"
 #define TOPIC_STATUS            "adht/weather/status"
+#define TOPIC_DEVICE_STATUS     "adht/weather/" DEVICE_ID "/status"
 #define TOPIC_COMMAND           "adht/weather/" DEVICE_ID "/command"
 #define TOPIC_CONFIG            "adht/weather/" DEVICE_ID "/config"
 #define TOPIC_ACK               "adht/weather/" DEVICE_ID "/ack"
+#define TOPIC_LIVE              "adht/weather/" DEVICE_ID "/live"
+#define TOPIC_EVENTS            "adht/weather/" DEVICE_ID "/events"
 
 #ifndef DEPLOYMENT_ID
 #define DEPLOYMENT_ID           "dep-001"
@@ -87,6 +90,10 @@
 
 #ifndef ENABLE_V2_MINUTE_LOG_PUBLISHER
 #define ENABLE_V2_MINUTE_LOG_PUBLISHER 0 // Gate P04: chi bat sau khi backend receiver v2 da san sang
+#endif
+
+#ifndef ENABLE_LIVE_LEASE_GATE
+#define ENABLE_LIVE_LEASE_GATE 0 // Gate P07: bat = 1 de chi gui live 5s khi co viewer lease
 #endif
 
 // ==========================================

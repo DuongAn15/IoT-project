@@ -16,8 +16,11 @@ public:
     void begin();
     void loop();
     bool isConnected();
+    bool isLiveLeaseActive() const;
     void publishTelemetry(const WeatherData &data, int rssi);
     void publishMinuteLog(const MinuteLogSample &sample);
+    void publishDeviceStatus(bool sensorOk, bool dhtFault);
+    void publishEvent(const char *type, const char *metric, bool active);
     void publishOperationAck(
         const char *requestId,
         const char *kind,
@@ -45,6 +48,10 @@ private:
 
     char bootId[17];
     uint32_t telemetrySequence;
+    uint32_t statusSequence;
+    uint32_t eventSequence;
+    bool liveLeaseActive;
+    uint32_t liveLeaseExpiresMs;
     BacklogEntry backlog[TELEMETRY_BACKLOG_CAPACITY];
     size_t backlogHead;
     size_t backlogCount;

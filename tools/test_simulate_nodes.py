@@ -11,7 +11,7 @@ import simulate_nodes as simulator
 
 class SimulatorConnectionTests(unittest.TestCase):
     def test_explicit_env_and_environment_override(self):
-        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as directory:
+        with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "env"
             path.write_text("MQTT_BROKER_HOST=example.invalid\nMQTT_BROKER_PORT=8883\n")
             with patch.dict(os.environ, {"MQTT_BROKER_PORT": "1883"}, clear=True):
@@ -72,13 +72,17 @@ class SimulatorConnectionTests(unittest.TestCase):
             node = self.make_node(enable_v2=True, deployment_id="dep-test")
             self.assertEqual(node.sys_config["rain_max"], 30.0)
             client.will_set.assert_called_once()
-            self.assertEqual(client.will_set.call_args.args[0], "adht/weather/status")
+            self.assertEqual(client.will_set.call_args.args[0], "adht/weather/adht_weather_02/status")
 
             node._on_connect(client, None, None, 0)
             sub_topics = [c.args[0] for c in client.subscribe.call_args_list]
             self.assertEqual(
                 sub_topics,
-                ["adht/weather/adht_weather_02/command", "adht/weather/adht_weather_02/config"],
+                [
+                    "adht/weather/adht_weather_02/command",
+                    "adht/weather/adht_weather_02/config",
+                    "adht/weather/adht_weather_02/live",
+                ],
             )
 
             node._update_physics()
@@ -261,6 +265,25 @@ class SimulatorConnectionTests(unittest.TestCase):
                 node._update_physics()
             self.assertGreater(node.rain_tip_counter, 0)
             self.assertGreater(node.rain_total, 0.0)
+
+    def test_p07_live_lease_control(self):
+        with patch.object(simulator.mqtt, "Client"):
+            node = self.make_node(deployment_id="dep-test")
+            node.live_lease_gate = True
+            self.assertFalse(node.live_lease_active)
+
+            self._deliver(node, "adht/weather/adht_weather_02/live", {
+                "active": True,
+                "lease_ttl_sec": 45,
+            })
+            self.assertTrue(node.live_lease_active)
+            self.assertGreater(node.live_lease_expires_at, simulator.time.time())
+
+            self._deliver(node, "adht/weather/adht_weather_02/live", {
+                "active": False,
+                "lease_ttl_sec": 0,
+            })
+            self.assertFalse(node.live_lease_active)
 
 
 if __name__ == "__main__":

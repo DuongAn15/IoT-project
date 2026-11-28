@@ -17,6 +17,10 @@ MqttManager::MqttManager()
       onCommand(nullptr),
       onConfig(nullptr),
       telemetrySequence(0),
+      statusSequence(0),
+      eventSequence(0),
+      liveLeaseActive(false),
+      liveLeaseExpiresMs(0),
       backlogHead(0),
       backlogCount(0)
 {
@@ -62,10 +66,12 @@ bool MqttManager::reconnect() {
 
     Serial.printf("[MQTT] Connecting to %s:%d...\n", MQTT_BROKER_HOST, MQTT_BROKER_PORT);
 
-    // Last Will and Testament (LWT)
-    char willPayload[64];
-    snprintf(willPayload, sizeof(willPayload), "{\"status\":\"offline\",\"device\":\"%s\"}", DEVICE_ID);
-    const char *willTopic = TOPIC_STATUS;
+    // Last Will and Testament (LWT) on per-device status topic
+    char willPayload[192];
+    snprintf(willPayload, sizeof(willPayload),
+             "{\"schema_version\":2,\"device_id\":\"%s\",\"deployment_id\":\"%s\",\"boot_id\":\"%s\",\"status\":\"offline\"}",
+             DEVICE_ID, DEPLOYMENT_ID, bootId);
+    const char *willTopic = TOPIC_DEVICE_STATUS;
     int willQos = 1;
     bool willRetain = true;
 
@@ -73,19 +79,15 @@ bool MqttManager::reconnect() {
                            willTopic, willQos, willRetain, willPayload)) {
         Serial.println("[MQTT] Connected successfully!");
 
-        // Publish Online Status (Retained)
-        char onlinePayload[128];
-        snprintf(onlinePayload, sizeof(onlinePayload), 
-                 "{\"status\":\"online\",\"device\":\"%s\",\"ip\":\"%s\"}",
-                 DEVICE_ID, WiFi.localIP().toString().c_str());
-        mqttClient.publish(TOPIC_STATUS, onlinePayload, true);
-        Serial.printf("[MQTT] Published online status to [%s]: %s\n", TOPIC_STATUS, onlinePayload);
+        // Publish Online Status (Retained on per-device topic + legacy status compatibility)
+        publishDeviceStatus(true, false);
 
-        // Subscribe to Command & Config topics (Chỉ subscribe topic định danh riêng của trạm)
+        // Subscribe to Command, Config & Live Lease topics (Chỉ subscribe topic định danh riêng của trạm)
         mqttClient.subscribe(TOPIC_COMMAND, 1);
         mqttClient.subscribe(TOPIC_CONFIG, 1);
-        Serial.printf("[MQTT] Subscribed to device topics:\n  - %s\n  - %s\n", 
-                      TOPIC_COMMAND, TOPIC_CONFIG);
+        mqttClient.subscribe(TOPIC_LIVE, 1);
+        Serial.printf("[MQTT] Subscribed to device topics:\n  - %s\n  - %s\n  - %s\n", 
+                      TOPIC_COMMAND, TOPIC_CONFIG, TOPIC_LIVE);
         return true;
     } else {
         Serial.printf("[MQTT] Failed, state = %d\n", mqttClient.state());
@@ -160,6 +162,9 @@ void MqttManager::publishTelemetry(const WeatherData &data, int rssi) {
     doc["wind_max"] = round(data.wind_max * 10.0f) / 10.0f;
     doc["rssi"] = rssi;
     doc["uptime"] = millis() / 1000;
+    doc["dht_ok"] = data.dht_ok;
+    doc["sensor_ok"] = data.dht_ok;
+    doc["dht_fault"] = !data.dht_ok;
 
     char buffer[TELEMETRY_PAYLOAD_MAX_BYTES];
     serializeJson(doc, buffer, sizeof(buffer));
@@ -419,5 +424,68 @@ void MqttManager::onMessageReceived(char *topic, byte *payload, unsigned int len
             onConfig(patch);
         }
     }
+    // 3. Live Lease control (BE -> FW)
+    else if (strcmp(topic, TOPIC_LIVE) == 0) {
+        JsonDocument doc;
+        DeserializationError err = deserializeJson(doc, reinterpret_cast<const char *>(payload), length);
+        if (err) {
+            return;
+        }
+        bool active = doc["active"] | false;
+        uint32_t ttlSec = doc["lease_ttl_sec"] | 45;
+        if (ttlSec > 60) ttlSec = 60;
+        liveLeaseActive = active;
+        liveLeaseExpiresMs = active ? (millis() + ttlSec * 1000UL) : 0;
+    }
+}
+
+bool MqttManager::isLiveLeaseActive() const {
+#if ENABLE_LIVE_LEASE_GATE
+    if (!liveLeaseActive) return false;
+    return static_cast<int32_t>(liveLeaseExpiresMs - millis()) > 0;
+#else
+    return true;
+#endif
+}
+
+void MqttManager::publishDeviceStatus(bool sensorOk, bool dhtFault) {
+    if (!mqttClient.connected()) return;
+    statusSequence++;
+    JsonDocument doc;
+    doc["schema_version"] = 2;
+    doc["device_id"] = DEVICE_ID;
+    doc["deployment_id"] = DEPLOYMENT_ID;
+    doc["boot_id"] = bootId;
+    doc["status_seq"] = statusSequence;
+    doc["status"] = "online";
+    doc["sensor_ok"] = sensorOk;
+    doc["dht_fault"] = dhtFault;
+    doc["ip"] = WiFi.localIP().toString();
+
+    char buf[256];
+    serializeJson(doc, buf, sizeof(buf));
+    mqttClient.publish(TOPIC_DEVICE_STATUS, buf, true);
+}
+
+void MqttManager::publishEvent(const char *type, const char *metric, bool active) {
+    if (!type || !mqttClient.connected()) return;
+    eventSequence++;
+    JsonDocument doc;
+    doc["schema_version"] = 2;
+    char eventId[64];
+    snprintf(eventId, sizeof(eventId), "%s:%s:%lu",
+             DEVICE_ID, bootId, static_cast<unsigned long>(eventSequence));
+    doc["event_id"] = eventId;
+    doc["device_id"] = DEVICE_ID;
+    doc["deployment_id"] = DEPLOYMENT_ID;
+    doc["boot_id"] = bootId;
+    doc["seq"] = eventSequence;
+    doc["type"] = type;
+    if (metric) doc["metric"] = metric;
+    doc["active"] = active;
+
+    char buf[256];
+    serializeJson(doc, buf, sizeof(buf));
+    mqttClient.publish(TOPIC_EVENTS, buf);
 }
 

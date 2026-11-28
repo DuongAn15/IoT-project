@@ -193,7 +193,11 @@ class SimulatedEsp32Node:
 
         self.boot_id = uuid.uuid4().hex[:16]
         self.telemetry_seq = 0
+        self.status_seq = 0
         self.window_seq = 0
+        self.live_lease_gate = False
+        self.live_lease_active = False
+        self.live_lease_expires_at = 0.0
         self.rain_reset_epoch = 0
         self.rain_tip_counter = 0
         self._rain_mm_accumulator = 0.0
@@ -239,9 +243,15 @@ class SimulatedEsp32Node:
             self.client.tls_set_context(context)
         self.client.reconnect_delay_set(min_delay=1, max_delay=30)
 
-        # LWT trên topic chung adht/weather/status (khớp config.h)
-        lwt_payload = json.dumps({"status": "offline", "device": self.device_id})
-        self.client.will_set("adht/weather/status", lwt_payload, qos=1, retain=True)
+        # LWT trên topic per-device adht/weather/{id}/status (khớp mqtt_manager.cpp P07)
+        lwt_payload = json.dumps({
+            "schema_version": 2,
+            "device_id": self.device_id,
+            "deployment_id": self.deployment_id,
+            "boot_id": self.boot_id,
+            "status": "offline",
+        })
+        self.client.will_set(f"adht/weather/{self.device_id}/status", lwt_payload, qos=1, retain=True)
 
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = self._on_disconnect
@@ -268,17 +278,25 @@ class SimulatedEsp32Node:
             protocol = "MQTTS" if self.use_tls else "MQTT"
             self._log(f"✅ Kết nối {protocol} thành công ({self.host}:{self.port})", C_GREEN)
 
-            # Báo Online trên topic chung adht/weather/status
+            # Báo Online trên topic per-device adht/weather/{id}/status
+            self.status_seq += 1
             online_payload = json.dumps({
+                "schema_version": 2,
+                "device_id": self.device_id,
+                "deployment_id": self.deployment_id,
+                "boot_id": self.boot_id,
+                "status_seq": self.status_seq,
                 "status": "online",
-                "device": self.device_id,
+                "sensor_ok": True,
+                "dht_fault": False,
                 "ip": f"192.168.1.{random.randint(10, 250)}"
             })
-            self.client.publish("adht/weather/status", online_payload, qos=1, retain=True)
+            self.client.publish(f"adht/weather/{self.device_id}/status", online_payload, qos=1, retain=True)
 
-            # Chỉ subscribe topic command & config định danh riêng của trạm (khớp mqtt_manager.cpp)
+            # Subscribe topic command, config & live lease định danh riêng của trạm
             self.client.subscribe(f"adht/weather/{self.device_id}/command", qos=1)
             self.client.subscribe(f"adht/weather/{self.device_id}/config", qos=1)
+            self.client.subscribe(f"adht/weather/{self.device_id}/live", qos=1)
             self._flush_pending_acks()
         else:
             self._log(f"❌ Kết nối thất bại, mã lỗi = {rc_code}", C_RED)
@@ -516,6 +534,16 @@ class SimulatedEsp32Node:
             except Exception as e:
                 self._log(f"Lỗi parse config JSON: {e}", C_RED)
 
+        elif topic.endswith("/live"):
+            try:
+                data = json.loads(payload_str)
+                active = bool(data.get("active", False))
+                ttl_sec = min(60, max(0, int(data.get("lease_ttl_sec", 45))))
+                self.live_lease_active = active
+                self.live_lease_expires_at = (time.time() + ttl_sec) if active else 0.0
+            except Exception as e:
+                self._log(f"Lỗi parse live lease JSON: {e}", C_RED)
+
     def _handle_command(self, cmd: str, arg: str):
         arg_str = str(arg or "").strip()
         if cmd == "buzzer":
@@ -695,8 +723,9 @@ class SimulatedEsp32Node:
             }
 
             raw_json = json.dumps(payload)
-            # Chỉ publish lên topic định danh riêng của trạm (khớp mqtt_manager.cpp)
-            self.client.publish(f"adht/weather/{self.device_id}/telemetry", raw_json, qos=0)
+            # Chỉ publish telemetry live khi lease còn hiệu lực (nếu bật live_lease_gate)
+            if not self.live_lease_gate or (self.live_lease_active and time.time() < self.live_lease_expires_at):
+                self.client.publish(f"adht/weather/{self.device_id}/telemetry", raw_json, qos=0)
 
             if self.enable_v2 and (time.time() - self._win_start_ts) >= 60.0:
                 self._publish_v2_minute_log()
