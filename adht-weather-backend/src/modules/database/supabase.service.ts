@@ -117,13 +117,14 @@ export class SupabaseService {
     const recent = await this.client.from('device_operations').select('*')
       .eq('device_id', deviceId).order('created_at', { ascending: false }).limit(20);
     if (recent.error) throw new ServiceUnavailableException('Unable to load station operations');
+    const availability = await this.getStationAvailability(deviceId);
     const defaults: StationConfigSnapshot = {
       temp_max: 38, temp_min: 10, humi_max: 90, wind_max: 15, rain_max: 30,
       auto_warning: true, buzzer: true,
     };
-    return data ? { ...data, recent_operations: recent.data ?? [] } : {
+    return data ? { ...data, availability, recent_operations: recent.data ?? [] } : {
       device_id: deviceId, desired_version: 0, desired_config: defaults,
-      reported_version: 0, reported_config: null, recent_operations: recent.data ?? [],
+      reported_version: 0, reported_config: null, availability, recent_operations: recent.data ?? [],
     };
   }
 
@@ -172,13 +173,54 @@ export class SupabaseService {
       p_status: args.status,
       p_sensor_ok: args.sensorOk ?? true,
       p_dht_fault: args.dhtFault ?? false,
-      p_observed_at: args.observedAt ?? new Date().toISOString(),
+      p_observed_at: args.observedAt ?? null,
     });
     if (error) {
       this.logger.warn(`Failed to upsert station availability: ${this.describeError(error)}`);
       return { applied: true };
     }
     return (data as { applied: boolean; reason?: string }) ?? { applied: true };
+  }
+
+  async getStationAvailability(deviceId: string): Promise<{
+    status: 'online' | 'offline';
+    sensor_ok: boolean;
+    dht_fault: boolean;
+    last_seen_at?: string;
+  } | null> {
+    const { data, error } = await this.client
+      .from('station_availability')
+      .select('status, sensor_ok, dht_fault, last_seen_at')
+      .eq('device_id', deviceId)
+      .maybeSingle();
+    if (error || !data) return null;
+    return data as {
+      status: 'online' | 'offline';
+      sensor_ok: boolean;
+      dht_fault: boolean;
+      last_seen_at?: string;
+    };
+  }
+
+  async countActiveLiveLeases(deviceId: string): Promise<number> {
+    const { data, error } = await this.client.rpc('count_active_live_leases', {
+      p_device: deviceId,
+    });
+    if (error) {
+      this.logger.warn(`Failed to count live leases: ${this.describeError(error)}`);
+      return 0;
+    }
+    return typeof data === 'number' ? data : 0;
+  }
+
+  async releaseAlertDelivery(deviceId: string, alertType: string): Promise<void> {
+    const { error } = await this.client.rpc('release_alert_delivery', {
+      p_device: deviceId,
+      p_alert_type: alertType,
+    });
+    if (error) {
+      this.logger.warn(`Failed to release alert delivery: ${this.describeError(error)}`);
+    }
   }
 
   async acquireLiveLease(deviceId: string, viewerId: string, ttlSec = 45): Promise<number> {

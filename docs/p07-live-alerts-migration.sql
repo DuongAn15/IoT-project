@@ -51,14 +51,17 @@ CREATE OR REPLACE FUNCTION public.upsert_station_availability(
   p_status text,
   p_sensor_ok boolean DEFAULT true,
   p_dht_fault boolean DEFAULT false,
-  p_observed_at timestamptz DEFAULT now()
+  p_observed_at timestamptz DEFAULT NULL
 ) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE existing_row public.station_availability%ROWTYPE;
 DECLARE result_row public.station_availability%ROWTYPE;
+DECLARE effective_observed_at timestamptz;
 BEGIN
   IF p_device IS NULL OR p_device = '' OR p_status NOT IN ('online', 'offline') THEN
     RAISE EXCEPTION 'invalid_availability' USING ERRCODE = '22023';
   END IF;
+
+  effective_observed_at := coalesce(p_observed_at, now());
 
   SELECT * INTO existing_row FROM public.station_availability WHERE device_id = p_device FOR UPDATE;
   IF FOUND THEN
@@ -66,9 +69,13 @@ BEGIN
        AND existing_row.boot_id = p_boot_id AND p_status_seq < existing_row.status_seq THEN
       RETURN jsonb_build_object('applied', false, 'reason', 'stale_status_seq');
     END IF;
-    IF existing_row.boot_id IS NOT NULL AND p_boot_id IS NOT NULL AND existing_row.boot_id <> p_boot_id
-       AND existing_row.last_seen_at IS NOT NULL AND p_observed_at < existing_row.last_seen_at THEN
-      RETURN jsonb_build_object('applied', false, 'reason', 'stale_boot_status');
+    IF existing_row.boot_id IS NOT NULL AND p_boot_id IS NOT NULL AND existing_row.boot_id <> p_boot_id THEN
+      IF p_status = 'offline' AND p_observed_at IS NULL AND existing_row.status = 'online' THEN
+        RETURN jsonb_build_object('applied', false, 'reason', 'stale_boot_lwt');
+      END IF;
+      IF existing_row.last_seen_at IS NOT NULL AND effective_observed_at < existing_row.last_seen_at THEN
+        RETURN jsonb_build_object('applied', false, 'reason', 'stale_boot_status');
+      END IF;
     END IF;
   END IF;
 
@@ -79,7 +86,7 @@ BEGIN
     p_device, p_deployment, p_boot_id,
     greatest(coalesce(p_status_seq, coalesce(existing_row.status_seq, 0)), 0),
     p_status,
-    coalesce(p_sensor_ok, true), coalesce(p_dht_fault, false), coalesce(p_observed_at, now()), now()
+    coalesce(p_sensor_ok, true), coalesce(p_dht_fault, false), effective_observed_at, now()
   )
   ON CONFLICT (device_id) DO UPDATE SET
     deployment_id = coalesce(EXCLUDED.deployment_id, public.station_availability.deployment_id),
@@ -119,6 +126,16 @@ CREATE OR REPLACE FUNCTION public.release_live_lease(
 DECLARE active_count integer;
 BEGIN
   DELETE FROM public.live_leases WHERE device_id = p_device AND (viewer_id = p_viewer OR expires_at <= now());
+  SELECT count(*)::integer INTO active_count FROM public.live_leases WHERE device_id = p_device AND expires_at > now();
+  RETURN active_count;
+END $$;
+
+CREATE OR REPLACE FUNCTION public.count_active_live_leases(
+  p_device text
+) RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+DECLARE active_count integer;
+BEGIN
+  DELETE FROM public.live_leases WHERE device_id = p_device AND expires_at <= now();
   SELECT count(*)::integer INTO active_count FROM public.live_leases WHERE device_id = p_device AND expires_at > now();
   RETURN active_count;
 END $$;
@@ -164,18 +181,32 @@ BEGIN
   RETURN true;
 END $$;
 
+CREATE OR REPLACE FUNCTION public.release_alert_delivery(
+  p_device text,
+  p_alert_type text
+) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+  UPDATE public.alert_deliveries
+    SET is_active = false, cooldown_until = NULL, last_event_id = NULL
+    WHERE device_id = p_device AND alert_type = p_alert_type;
+END $$;
+
 REVOKE ALL ON FUNCTION
   public.upsert_station_availability(text,text,text,integer,text,boolean,boolean,timestamptz),
   public.acquire_live_lease(text,text,integer),
   public.release_live_lease(text,text),
-  public.claim_alert_delivery(text,text,boolean,integer,text)
+  public.count_active_live_leases(text),
+  public.claim_alert_delivery(text,text,boolean,integer,text),
+  public.release_alert_delivery(text,text)
   FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION
   public.upsert_station_availability(text,text,text,integer,text,boolean,boolean,timestamptz),
   public.acquire_live_lease(text,text,integer),
   public.release_live_lease(text,text),
-  public.claim_alert_delivery(text,text,boolean,integer,text)
+  public.count_active_live_leases(text),
+  public.claim_alert_delivery(text,text,boolean,integer,text),
+  public.release_alert_delivery(text,text)
   TO service_role;
 
 NOTIFY pgrst, 'reload schema';

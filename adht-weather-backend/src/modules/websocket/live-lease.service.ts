@@ -48,15 +48,17 @@ export class LiveLeaseService implements OnModuleDestroy {
     this.viewerDevices.set(viewerId, viewerSet);
 
     let activeCount = map.size;
+    let shouldNotify = prevCount === 0 && activeCount > 0;
     if (typeof this.supabaseService?.acquireLiveLease === 'function') {
       try {
         activeCount = await this.supabaseService.acquireLiveLease(id, viewerId, ttlSec);
+        shouldNotify = activeCount === 1;
       } catch (error) {
         this.logger.warn(`Failed to persist live lease for ${id}: ${String(error)}`);
       }
     }
 
-    if (prevCount === 0 && activeCount > 0) {
+    if (shouldNotify) {
       await this.notifyDevice(id, true, ttlSec);
     }
     return activeCount;
@@ -119,8 +121,18 @@ export class LiveLeaseService implements OnModuleDestroy {
       this.pruneDeviceInMemory(deviceId, now);
       const afterSize = this.leasesByDevice.get(deviceId)?.size ?? 0;
       if (prevSize > 0 && afterSize === 0) {
-        deactivated.push(deviceId);
-        await this.notifyDevice(deviceId, false, 0);
+        let sharedActive = 0;
+        if (typeof this.supabaseService?.countActiveLiveLeases === 'function') {
+          try {
+            sharedActive = await this.supabaseService.countActiveLiveLeases(deviceId);
+          } catch (error) {
+            this.logger.warn(`Failed to check shared live leases for ${deviceId}: ${String(error)}`);
+          }
+        }
+        if (sharedActive === 0) {
+          deactivated.push(deviceId);
+          await this.notifyDevice(deviceId, false, 0);
+        }
       }
     }
     return deactivated;

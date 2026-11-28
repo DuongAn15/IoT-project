@@ -37,6 +37,59 @@ test('LiveLeaseService reference-counts viewers and sweeps expired leases', asyn
   }
 });
 
+test('LiveLeaseService does not stop live stream when another instance still holds an active lease', async () => {
+  const sharedLeases = new Map();
+  const sharedDb = {
+    async acquireLiveLease(deviceId, viewerId, ttlSec) {
+      const m = sharedLeases.get(deviceId) ?? new Map();
+      m.set(viewerId, Date.now() + ttlSec * 1000);
+      sharedLeases.set(deviceId, m);
+      return m.size;
+    },
+    async releaseLiveLease(deviceId, viewerId) {
+      const m = sharedLeases.get(deviceId);
+      if (m) m.delete(viewerId);
+      return m?.size ?? 0;
+    },
+    async countActiveLiveLeases(deviceId) {
+      const m = sharedLeases.get(deviceId);
+      if (!m) return 0;
+      const now = Date.now();
+      for (const [k, exp] of m.entries()) {
+        if (exp <= now) m.delete(k);
+      }
+      return m.size;
+    },
+  };
+
+  const instanceA = new LiveLeaseService(sharedDb);
+  const instanceB = new LiveLeaseService(sharedDb);
+  const publishedA = [];
+  const publishedB = [];
+  instanceA.setPublishHandler((d, p) => { publishedA.push({ d, ...p }); return true; });
+  instanceB.setPublishHandler((d, p) => { publishedB.push({ d, ...p }); return true; });
+
+  try {
+    assert.equal(await instanceA.acquireLease('adht_weather_01', 'viewer-a', 1), 1);
+    assert.equal(await instanceB.acquireLease('adht_weather_01', 'viewer-b', 30), 2);
+    assert.equal(publishedA.length, 1);
+    assert.equal(publishedA[0].active, true);
+
+    // Instance A's viewer expires, but instance B still has viewer-b in shared DB -> must NOT send active: false
+    sharedLeases.get('adht_weather_01').set('viewer-a', Date.now() - 1000);
+    const deactivatedA = await instanceA.sweepExpiredLeases(Date.now() + 2000);
+    assert.deepEqual(deactivatedA, []);
+    assert.equal(publishedA.some((p) => p.active === false), false);
+
+    // Once instance B releases viewer-b, count drops to 0 and active: false is sent
+    assert.equal(await instanceB.releaseLease('adht_weather_01', 'viewer-b'), 0);
+    assert.equal(publishedB.some((p) => p.active === false), true);
+  } finally {
+    instanceA.onModuleDestroy();
+    instanceB.onModuleDestroy();
+  }
+});
+
 test('TelemetryGateway enforces allowedDevices and room isolation', async () => {
   const lease = new LiveLeaseService();
   const config = {
@@ -128,40 +181,42 @@ test('MqttService guards stale status/telemetry and routes sensor fault events',
     status: 'offline',
     observed_at: '2026-11-28T10:00:05Z',
   })));
-  // Stale old boot LWT ignored
+  // Stale old boot LWT without observed_at/status_seq (exact firmware LWT payload) must be ignored
   await mqtt.handleMessage('adht/weather/adht_weather_01/status', Buffer.from(JSON.stringify({
+    schema_version: 2,
     device_id: 'adht_weather_01',
+    deployment_id: 'dep-001',
     boot_id: 'boot-1',
-    status_seq: 99,
     status: 'offline',
-    observed_at: '2026-11-28T09:59:00Z',
   })));
   assert.equal(statusBroadcasts.length, 1);
   assert.equal(statusBroadcasts[0].data.status, 'online');
 
-  // Active boot LWT (no status_seq) must mark the station offline
+  // Active boot LWT (no status_seq, no observed_at) must mark the station offline
   await mqtt.handleMessage('adht/weather/adht_weather_01/status', Buffer.from(JSON.stringify({
+    schema_version: 2,
     device_id: 'adht_weather_01',
+    deployment_id: 'dep-001',
     boot_id: 'boot-2',
     status: 'offline',
-    observed_at: '2026-11-28T10:01:00Z',
   })));
   assert.equal(statusBroadcasts.length, 2);
   assert.equal(statusBroadcasts[1].data.status, 'offline');
 
-  // Out-of-order older telemetry does not overwrite newer WS current
+  // Out-of-order older telemetry does not overwrite newer WS current AND does not trigger alert
   await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', Buffer.from(JSON.stringify({
     device_id: 'adht_weather_01',
-    temp: 30, humi: 70, rain_rate: 0, rain_total: 0, wind_speed: 2,
+    temp: 26, humi: 70, rain_rate: 0, rain_total: 0, wind_speed: 2,
     timestamp: 2000,
     dht_ok: false,
   })));
   await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', Buffer.from(JSON.stringify({
     device_id: 'adht_weather_01',
-    temp: 28, humi: 65, rain_rate: 0, rain_total: 0, wind_speed: 1,
+    temp: 45, humi: 95, rain_rate: 50, rain_total: 0, wind_speed: 25,
     timestamp: 1000,
   })));
   assert.equal(telemetryBroadcasts.length, 1);
+  assert.equal(alertCalls.length, 1);
   assert.equal(alertCalls[0].opts.sensorOk, false);
   assert.equal(alertCalls[0].opts.dhtFault, true);
 
@@ -193,6 +248,9 @@ test('NotificationsService uses per-station thresholds, suppresses DHT alerts on
       if (claimedKeys.has(k)) return false;
       claimedKeys.add(k);
       return true;
+    },
+    async releaseAlertDelivery(deviceId, alertType) {
+      claimedKeys.delete(`${deviceId}:${alertType}`);
     },
   };
 
@@ -240,6 +298,19 @@ test('NotificationsService uses per-station thresholds, suppresses DHT alerts on
     );
     assert.equal(sent.length, 2);
     assert.equal(sent[1].data.alert_type, 'SENSOR_FAULT');
+
+    // FCM failure rolls back DB claim so immediate retry succeeds
+    let shouldFail = true;
+    svc.sendPushNotification = async (title, body, data) => {
+      if (shouldFail) throw new Error('fcm_unavailable');
+      sent.push({ title, body, data });
+    };
+    await svc.checkAndAlert({ device_id: 'adht_weather_03', temp: 40, humi: 50, wind_speed: 1, rain_rate: 0 });
+    assert.equal(sent.length, 2);
+    shouldFail = false;
+    await svc.checkAndAlert({ device_id: 'adht_weather_03', temp: 40, humi: 50, wind_speed: 1, rain_rate: 0 });
+    assert.equal(sent.length, 3);
+    assert.equal(sent[2].data.device_id, 'adht_weather_03');
   } finally {
     await svc.onModuleDestroy();
   }

@@ -46,7 +46,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
   private readonly seenOrder: string[] = [];
   private readonly v2LogHashes = new Map<string, string>();
   private readonly v2DedupFile?: string;
-  private readonly availabilityByDevice = new Map<string, { bootId?: string; statusSeq: number; lastSeenMs: number }>();
+  private readonly availabilityByDevice = new Map<string, { bootId?: string; statusSeq: number; lastSeenMs: number; status: 'online' | 'offline' }>();
   private readonly latestObservedMsByDevice = new Map<string, number>();
 
   constructor(
@@ -394,8 +394,8 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     if (observedMs >= prevObservedMs) {
       this.latestObservedMsByDevice.set(telemetry.device_id, observedMs);
       this.telemetryGateway.broadcastTelemetry(telemetry);
+      await this.notificationsService.checkAndAlert(telemetry, { sensorOk, dhtFault });
     }
-    await this.notificationsService.checkAndAlert(telemetry, { sensorOk, dhtFault });
   }
 
   private async processDeviceStatus(
@@ -419,12 +419,17 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     const bootId = typeof data.boot_id === 'string' ? data.boot_id.trim() : undefined;
     const hasStatusSeq = typeof data.status_seq === 'number' && Number.isInteger(data.status_seq);
     const statusSeq = hasStatusSeq ? (data.status_seq as number) : undefined;
-    const observedAt = typeof data.observed_at === 'string' ? data.observed_at : new Date().toISOString();
-    const observedMs = Date.parse(observedAt) || Date.now();
+    const hasObservedAt = typeof data.observed_at === 'string' && data.observed_at.trim().length > 0;
+    const observedAt = hasObservedAt ? (data.observed_at as string) : undefined;
+    const observedMs = observedAt ? (Date.parse(observedAt) || Date.now()) : Date.now();
     const prev = this.availabilityByDevice.get(deviceId);
     if (prev) {
       if (hasStatusSeq && prev.bootId && bootId && prev.bootId === bootId && statusSeq! < prev.statusSeq) return;
-      if (prev.bootId && bootId && prev.bootId !== bootId && observedMs < prev.lastSeenMs) return;
+      if (prev.bootId && bootId && prev.bootId !== bootId) {
+        // Broker LWT lacks observed_at/status_seq; never let an old boot's LWT mark a newer online session offline.
+        if (status === 'offline' && !hasObservedAt && prev.status === 'online') return;
+        if (observedMs < prev.lastSeenMs) return;
+      }
     }
 
     const sensorOk = data.sensor_ok !== false;
@@ -447,6 +452,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       bootId: bootId ?? prev?.bootId,
       statusSeq: statusSeq ?? prev?.statusSeq ?? 0,
       lastSeenMs: Math.max(prev?.lastSeenMs ?? 0, observedMs),
+      status,
     });
     this.telemetryGateway.broadcastStatus({ ...data, device_id: deviceId, status, sensor_ok: sensorOk, dht_fault: dhtFault }, deviceId);
   }

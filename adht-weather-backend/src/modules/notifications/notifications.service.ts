@@ -230,8 +230,15 @@ export class NotificationsService implements OnModuleDestroy {
       });
       this.alerts.set(key, { inFlight: false, sentAt: Date.now() });
     } catch {
-      // Failed sends must allow retries and must not fail telemetry ingestion.
+      // Failed sends must roll back DB cooldown & RAM so retries can proceed immediately.
       this.alerts.delete(key);
+      if (typeof this.supabaseService?.releaseAlertDelivery === 'function') {
+        try {
+          await this.supabaseService.releaseAlertDelivery(deviceId, alert.type);
+        } catch {
+          // Ignore rollback error; must not fail telemetry ingestion.
+        }
+      }
     }
   }
 
