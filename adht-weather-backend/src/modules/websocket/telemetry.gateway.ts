@@ -11,6 +11,7 @@ import { ConfigService } from '@nestjs/config';
 import { Server, Socket } from 'socket.io';
 import type { CreateTelemetryDto } from '../telemetry/dto/create-telemetry.dto';
 import { extractBearerOrApiKey, safeTokenMatch } from '../../common/guards/api-auth.guard';
+import { LiveLeaseService } from './live-lease.service';
 
 @WebSocketGateway({
   cors: {
@@ -29,7 +30,10 @@ export class TelemetryGateway implements OnGatewayInit, OnGatewayConnection, OnG
 
   private readonly logger = new Logger(TelemetryGateway.name);
 
-  constructor(@Optional() private readonly configService?: ConfigService) {}
+  constructor(
+    @Optional() private readonly configService?: ConfigService,
+    @Optional() private readonly liveLeaseService?: LiveLeaseService,
+  ) {}
 
   afterInit(server: Server): void {
     this.server = server;
@@ -61,7 +65,13 @@ export class TelemetryGateway implements OnGatewayInit, OnGatewayConnection, OnG
   }
 
   handleDisconnect(client: Socket): void {
+    void this.liveLeaseService?.releaseViewer(client.id);
     this.logger.log(`[WS] Client ngắt kết nối: ${client.id}`);
+  }
+
+  private isDeviceAllowed(deviceId: string): boolean {
+    const allowedDevices = this.configService?.get<string[]>('auth.allowedDevices') || [];
+    return allowedDevices.length === 0 || allowedDevices.includes(deviceId);
   }
 
   @SubscribeMessage('ping')
@@ -70,41 +80,88 @@ export class TelemetryGateway implements OnGatewayInit, OnGatewayConnection, OnG
   }
 
   @SubscribeMessage('subscribe_station')
-  handleSubscribeStation(client: Socket, deviceId: unknown): { subscribed: string } | { error: string } {
-    if (typeof deviceId !== 'string' || !deviceId.trim()) {
+  async handleSubscribeStation(
+    client: Socket,
+    deviceId: unknown,
+  ): Promise<{ subscribed: string } | { error: string }> {
+    const trimmed = typeof deviceId === 'string' ? deviceId.trim() : '';
+    if (!trimmed || /[/+#\u0000\s]/.test(trimmed)) {
       return { error: 'device_id is required' };
     }
-    const target = `station:${deviceId.trim()}`;
+    if (!this.isDeviceAllowed(trimmed)) {
+      return { error: 'forbidden' };
+    }
+
+    const target = `station:${trimmed}`;
     for (const room of client.rooms) {
       if (room.startsWith('station:') && room !== target) {
-        void client.leave(room);
+        const oldDevice = room.slice('station:'.length);
+        await client.leave(room);
+        await this.liveLeaseService?.releaseLease(oldDevice, client.id);
       }
     }
-    void client.join(target);
-    return { subscribed: deviceId.trim() };
+    await client.join(target);
+    await this.liveLeaseService?.acquireLease(trimmed, client.id);
+    return { subscribed: trimmed };
+  }
+
+  @SubscribeMessage('unsubscribe_station')
+  async handleUnsubscribeStation(
+    client: Socket,
+    deviceId?: unknown,
+  ): Promise<{ unsubscribed: string[] }> {
+    const requested = typeof deviceId === 'string' ? deviceId.trim() : '';
+    const unsubscribed: string[] = [];
+    for (const room of [...client.rooms]) {
+      if (!room.startsWith('station:')) continue;
+      const roomDevice = room.slice('station:'.length);
+      if (!requested || roomDevice === requested) {
+        await client.leave(room);
+        await this.liveLeaseService?.releaseLease(roomDevice, client.id);
+        unsubscribed.push(roomDevice);
+      }
+    }
+    return { unsubscribed };
+  }
+
+  @SubscribeMessage('renew_live_lease')
+  async handleRenewLiveLease(
+    client: Socket,
+    deviceId: unknown,
+  ): Promise<{ renewed: string } | { error: string }> {
+    const trimmed = typeof deviceId === 'string' ? deviceId.trim() : '';
+    if (!trimmed || !client.rooms.has(`station:${trimmed}`)) {
+      return { error: 'not_subscribed' };
+    }
+    await this.liveLeaseService?.renewLease(trimmed, client.id);
+    return { renewed: trimmed };
   }
 
   broadcastTelemetry(data: CreateTelemetryDto): void {
     if (!this.server) return;
     const deviceId = typeof data?.device_id === 'string' ? data.device_id.trim() : '';
-    const stationRoom = deviceId ? `station:${deviceId}` : '';
-
-    // Send to station-subscribed sockets and unscoped sockets, avoiding cross-station leaks.
-    const sockets = this.server.sockets?.sockets;
-    if (!sockets || sockets.size === 0) {
-      this.server.emit('telemetry', data);
-      return;
-    }
-
-    for (const socket of sockets.values()) {
-      const stationRooms = [...socket.rooms].filter((room) => room.startsWith('station:'));
-      if (stationRooms.length === 0 || (stationRoom && stationRooms.includes(stationRoom))) {
-        socket.emit('telemetry', data);
-      }
-    }
+    if (!deviceId) return;
+    this.server.to(`station:${deviceId}`).emit('telemetry', data);
   }
 
-  broadcastStatus(data: object): void {
-    this.server?.emit('status', data);
+  broadcastStatus(data: Record<string, unknown>, explicitDeviceId?: string): void {
+    if (!this.server) return;
+    const rawId =
+      explicitDeviceId ??
+      (typeof data?.device_id === 'string'
+        ? data.device_id
+        : typeof data?.device === 'string'
+          ? data.device
+          : '');
+    const deviceId = rawId.trim();
+    if (!deviceId) return;
+    this.server.to(`station:${deviceId}`).emit('status', data);
+  }
+
+  broadcastEvent(deviceId: string, data: Record<string, unknown>): void {
+    if (!this.server) return;
+    const id = deviceId.trim();
+    if (!id) return;
+    this.server.to(`station:${id}`).emit('event', data);
   }
 }

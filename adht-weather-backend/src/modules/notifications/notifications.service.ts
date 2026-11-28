@@ -1,20 +1,35 @@
-import { BadRequestException, Injectable, Logger, OnModuleDestroy, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, OnModuleDestroy, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { App, cert, deleteApp, getApps, initializeApp, ServiceAccount } from 'firebase-admin/app';
 import { getMessaging, Messaging } from 'firebase-admin/messaging';
 import type { AppConfig } from '../../config/configuration.interface';
+import { SupabaseService } from '../database/supabase.service';
 import type { CreateTelemetryDto } from '../telemetry/dto/create-telemetry.dto';
 
 type AlertTelemetry = Pick<CreateTelemetryDto, 'device_id' | 'temp' | 'humi' | 'wind_speed' | 'rain_rate'>;
 interface Alert {
-  type: 'HIGH_TEMP' | 'LOW_TEMP' | 'HIGH_HUMIDITY' | 'STRONG_WIND' | 'HEAVY_RAIN';
+  type: 'HIGH_TEMP' | 'LOW_TEMP' | 'HIGH_HUMIDITY' | 'STRONG_WIND' | 'HEAVY_RAIN' | 'SENSOR_FAULT';
   value: number;
   threshold: number;
   unit: string;
   title: string;
 }
+interface AlertCheckOptions {
+  sensorOk?: boolean;
+  dhtFault?: boolean;
+}
+interface StationAlertPolicy {
+  tempMax: number;
+  tempMin: number;
+  humiMax: number;
+  windMax: number;
+  rainMax: number;
+  autoWarning: boolean;
+  cachedAt: number;
+}
 const FIREBASE_APP_NAME = 'adht-weather-notifications';
 const ALERT_COOLDOWN_MS = 5 * 60 * 1000;
+const POLICY_CACHE_TTL_MS = 15 * 1000;
 
 @Injectable()
 export class NotificationsService implements OnModuleDestroy {
@@ -25,8 +40,12 @@ export class NotificationsService implements OnModuleDestroy {
   private readonly topic: string;
   private readonly thresholds: AppConfig['thresholds'];
   private readonly alerts = new Map<string, { inFlight: boolean; sentAt?: number }>();
+  private readonly policyCache = new Map<string, StationAlertPolicy>();
 
-  constructor(private readonly config: ConfigService) {
+  constructor(
+    private readonly config: ConfigService,
+    @Optional() private readonly supabaseService?: SupabaseService,
+  ) {
     this.topic = this.config.getOrThrow<string>('firebase.alertTopic');
     this.thresholds = this.config.getOrThrow<AppConfig['thresholds']>('thresholds');
     if (!/^[a-zA-Z0-9\-_.~%]{1,900}$/.test(this.topic)) {
@@ -50,25 +69,109 @@ export class NotificationsService implements OnModuleDestroy {
     this.logger.log('Firebase Admin messaging initialized');
   }
 
-  async checkAndAlert(telemetry: AlertTelemetry): Promise<void> {
+  private async resolvePolicy(deviceId: string): Promise<StationAlertPolicy> {
+    const now = Date.now();
+    const cached = this.policyCache.get(deviceId);
+    if (cached && now - cached.cachedAt < POLICY_CACHE_TTL_MS) {
+      return cached;
+    }
+
+    const base: StationAlertPolicy = {
+      tempMax: this.thresholds.tempMax,
+      tempMin: this.thresholds.tempMin,
+      humiMax: this.thresholds.humiMax,
+      windMax: this.thresholds.windMax,
+      rainMax: this.thresholds.rainMax,
+      autoWarning: true,
+      cachedAt: now,
+    };
+
+    if (typeof this.supabaseService?.getStationThresholds === 'function') {
+      try {
+        const override = await this.supabaseService.getStationThresholds(deviceId);
+        if (override) {
+          if (typeof override.temp_max === 'number') base.tempMax = override.temp_max;
+          if (typeof override.temp_min === 'number') base.tempMin = override.temp_min;
+          if (typeof override.humi_max === 'number') base.humiMax = override.humi_max;
+          if (typeof override.wind_max === 'number') base.windMax = override.wind_max;
+          if (typeof override.rain_max === 'number') base.rainMax = override.rain_max;
+          if (typeof override.auto_warning === 'boolean') base.autoWarning = override.auto_warning;
+        }
+      } catch {
+        // Fallback to default thresholds when policy lookup fails.
+      }
+    }
+
+    this.policyCache.set(deviceId, base);
+    return base;
+  }
+
+  async checkAndAlert(telemetry: AlertTelemetry, options?: AlertCheckOptions): Promise<void> {
     if (!telemetry?.device_id?.trim() ||
       [telemetry.temp, telemetry.humi, telemetry.wind_speed, telemetry.rain_rate].some(value => !Number.isFinite(value))) {
       this.logger.warn('Skipped notification checks: invalid telemetry');
       return;
     }
-    const { tempMax, tempMin, humiMax, windMax, rainMax } = this.thresholds;
+
+    const deviceId = telemetry.device_id.trim();
+    const policy = await this.resolvePolicy(deviceId);
+    const dhtHealthy = options?.sensorOk !== false && options?.dhtFault !== true;
+
     const candidates: Array<Alert & { active: boolean }> = [
-      { type: 'HIGH_TEMP', active: telemetry.temp >= tempMax, value: telemetry.temp, threshold: tempMax, unit: '°C', title: 'Cảnh báo nhiệt độ cao' },
-      { type: 'LOW_TEMP', active: telemetry.temp <= tempMin, value: telemetry.temp, threshold: tempMin, unit: '°C', title: 'Cảnh báo nhiệt độ thấp' },
-      { type: 'HIGH_HUMIDITY', active: telemetry.humi >= humiMax, value: telemetry.humi, threshold: humiMax, unit: '%', title: 'Cảnh báo độ ẩm cao' },
-      { type: 'STRONG_WIND', active: telemetry.wind_speed >= windMax, value: telemetry.wind_speed, threshold: windMax, unit: 'm/s', title: 'Cảnh báo gió mạnh' },
-      { type: 'HEAVY_RAIN', active: telemetry.rain_rate >= rainMax, value: telemetry.rain_rate, threshold: rainMax, unit: 'mm/h', title: 'Cảnh báo mưa lớn' },
+      { type: 'SENSOR_FAULT', active: !dhtHealthy, value: 0, threshold: 0, unit: '', title: 'Lỗi cảm biến trạm' },
+      { type: 'HIGH_TEMP', active: policy.autoWarning && dhtHealthy && telemetry.temp >= policy.tempMax, value: telemetry.temp, threshold: policy.tempMax, unit: '°C', title: 'Cảnh báo nhiệt độ cao' },
+      { type: 'LOW_TEMP', active: policy.autoWarning && dhtHealthy && telemetry.temp <= policy.tempMin, value: telemetry.temp, threshold: policy.tempMin, unit: '°C', title: 'Cảnh báo nhiệt độ thấp' },
+      { type: 'HIGH_HUMIDITY', active: policy.autoWarning && dhtHealthy && telemetry.humi >= policy.humiMax, value: telemetry.humi, threshold: policy.humiMax, unit: '%', title: 'Cảnh báo độ ẩm cao' },
+      { type: 'STRONG_WIND', active: policy.autoWarning && telemetry.wind_speed >= policy.windMax, value: telemetry.wind_speed, threshold: policy.windMax, unit: 'm/s', title: 'Cảnh báo gió mạnh' },
+      { type: 'HEAVY_RAIN', active: policy.autoWarning && telemetry.rain_rate >= policy.rainMax, value: telemetry.rain_rate, threshold: policy.rainMax, unit: 'mm/h', title: 'Cảnh báo mưa lớn' },
     ];
     const now = Date.now();
     for (const [key, state] of this.alerts) {
       if (!state.inFlight && state.sentAt !== undefined && now - state.sentAt >= ALERT_COOLDOWN_MS) this.alerts.delete(key);
     }
-    await Promise.all(candidates.filter(alert => alert.active).map(alert => this.sendAlert(telemetry.device_id, alert)));
+
+    await Promise.all(
+      candidates.map(async (alert) => {
+        if (!alert.active) {
+          this.alerts.delete(`${deviceId}:${alert.type}`);
+          if (typeof this.supabaseService?.claimAlertDelivery === 'function') {
+            await this.supabaseService.claimAlertDelivery({
+              deviceId,
+              alertType: alert.type,
+              active: false,
+            });
+          }
+          return;
+        }
+        await this.sendAlert(deviceId, alert);
+      }),
+    );
+  }
+
+  async handleDeviceEvent(deviceId: string, event: Record<string, unknown>): Promise<void> {
+    const eventType = typeof event?.type === 'string' ? event.type : '';
+    const eventId = typeof event?.event_id === 'string' ? event.event_id : undefined;
+    const active = event?.active === true;
+
+    if (eventType === 'SENSOR_FAULT' || eventType === 'SENSOR_RECOVERED') {
+      const isFault = eventType === 'SENSOR_FAULT' && active;
+      if (!isFault) {
+        if (typeof this.supabaseService?.claimAlertDelivery === 'function') {
+          await this.supabaseService.claimAlertDelivery({
+            deviceId,
+            alertType: 'SENSOR_FAULT',
+            active: false,
+            eventId,
+          });
+        }
+        return;
+      }
+      await this.sendAlert(
+        deviceId,
+        { type: 'SENSOR_FAULT', value: 0, threshold: 0, unit: '', title: 'Lỗi cảm biến trạm' },
+        eventId,
+      );
+    }
   }
 
   async sendPushNotification(title: string, body: string, data?: Record<string, string>): Promise<void> {
@@ -98,13 +201,28 @@ export class NotificationsService implements OnModuleDestroy {
     }
   }
 
-  private async sendAlert(deviceId: string, alert: Alert): Promise<void> {
+  private async sendAlert(deviceId: string, alert: Alert, eventId?: string): Promise<void> {
     const key = `${deviceId}:${alert.type}`;
     const state = this.alerts.get(key);
     if (state?.inFlight || (state?.sentAt !== undefined && Date.now() - state.sentAt < ALERT_COOLDOWN_MS)) return;
+
+    if (typeof this.supabaseService?.claimAlertDelivery === 'function') {
+      const claimed = await this.supabaseService.claimAlertDelivery({
+        deviceId,
+        alertType: alert.type,
+        active: true,
+        cooldownSec: Math.floor(ALERT_COOLDOWN_MS / 1000),
+        eventId,
+      });
+      if (!claimed) return;
+    }
+
     this.alerts.set(key, { inFlight: true });
     try {
-      await this.sendPushNotification(alert.title, `Trạm ${deviceId}: ${alert.value} ${alert.unit} (ngưỡng ${alert.threshold} ${alert.unit})`, {
+      const body = alert.type === 'SENSOR_FAULT'
+        ? `Trạm ${deviceId}: cảm biến DHT đang gặp sự cố hoặc dữ liệu không hợp lệ`
+        : `Trạm ${deviceId}: ${alert.value} ${alert.unit} (ngưỡng ${alert.threshold} ${alert.unit})`;
+      await this.sendPushNotification(alert.title, body, {
         device_id: deviceId,
         alert_type: alert.type,
         value: String(alert.value),

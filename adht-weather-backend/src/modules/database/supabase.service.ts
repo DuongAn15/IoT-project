@@ -153,6 +153,90 @@ export class SupabaseService {
     if (error) throw new ServiceUnavailableException('Unable to record device ACK');
   }
 
+  // P07 availability, live leases, and durable alert delivery dedup.
+  async upsertStationAvailability(args: {
+    deviceId: string;
+    deploymentId?: string;
+    bootId?: string;
+    statusSeq?: number;
+    status: 'online' | 'offline';
+    sensorOk?: boolean;
+    dhtFault?: boolean;
+    observedAt?: string;
+  }): Promise<{ applied: boolean; reason?: string }> {
+    const { data, error } = await this.client.rpc('upsert_station_availability', {
+      p_device: args.deviceId,
+      p_deployment: args.deploymentId ?? null,
+      p_boot_id: args.bootId ?? null,
+      p_status_seq: args.statusSeq ?? null,
+      p_status: args.status,
+      p_sensor_ok: args.sensorOk ?? true,
+      p_dht_fault: args.dhtFault ?? false,
+      p_observed_at: args.observedAt ?? new Date().toISOString(),
+    });
+    if (error) {
+      this.logger.warn(`Failed to upsert station availability: ${this.describeError(error)}`);
+      return { applied: true };
+    }
+    return (data as { applied: boolean; reason?: string }) ?? { applied: true };
+  }
+
+  async acquireLiveLease(deviceId: string, viewerId: string, ttlSec = 45): Promise<number> {
+    const { data, error } = await this.client.rpc('acquire_live_lease', {
+      p_device: deviceId,
+      p_viewer: viewerId,
+      p_ttl_sec: ttlSec,
+    });
+    if (error) {
+      this.logger.warn(`Failed to acquire live lease: ${this.describeError(error)}`);
+      return 1;
+    }
+    return typeof data === 'number' ? data : 1;
+  }
+
+  async releaseLiveLease(deviceId: string, viewerId: string): Promise<number> {
+    const { data, error } = await this.client.rpc('release_live_lease', {
+      p_device: deviceId,
+      p_viewer: viewerId,
+    });
+    if (error) {
+      this.logger.warn(`Failed to release live lease: ${this.describeError(error)}`);
+      return 0;
+    }
+    return typeof data === 'number' ? data : 0;
+  }
+
+  async claimAlertDelivery(args: {
+    deviceId: string;
+    alertType: string;
+    active: boolean;
+    cooldownSec?: number;
+    eventId?: string;
+  }): Promise<boolean> {
+    const { data, error } = await this.client.rpc('claim_alert_delivery', {
+      p_device: args.deviceId,
+      p_alert_type: args.alertType,
+      p_active: args.active,
+      p_cooldown_sec: args.cooldownSec ?? 300,
+      p_event_id: args.eventId ?? null,
+    });
+    if (error) {
+      this.logger.warn(`Failed to claim alert delivery: ${this.describeError(error)}`);
+      return false;
+    }
+    return Boolean(data);
+  }
+
+  async getStationThresholds(deviceId: string): Promise<Partial<StationConfigSnapshot> | null> {
+    const { data, error } = await this.client
+      .from('station_state')
+      .select('desired_config')
+      .eq('device_id', deviceId)
+      .maybeSingle<{ desired_config: StationConfigSnapshot }>();
+    if (error || !data?.desired_config) return null;
+    return data.desired_config;
+  }
+
   async createDevice(device: Device): Promise<Device> {
     const { data, error } = await this.client.from('devices')
       .insert(device)

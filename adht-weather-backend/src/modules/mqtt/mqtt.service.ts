@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, OnModuleDestroy, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'fs';
 import { dirname } from 'path';
@@ -13,6 +13,7 @@ import {
 } from '../telemetry/minute-log-v2';
 import { SupabaseService } from '../database/supabase.service';
 import { TelemetryGateway } from '../websocket/telemetry.gateway';
+import { LiveLeasePayload, LiveLeaseService } from '../websocket/live-lease.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import type { SendCommandDto } from '../devices/dto/send-command.dto';
 import type { UpdateConfigDto } from '../devices/dto/update-config.dto';
@@ -45,15 +46,20 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
   private readonly seenOrder: string[] = [];
   private readonly v2LogHashes = new Map<string, string>();
   private readonly v2DedupFile?: string;
+  private readonly availabilityByDevice = new Map<string, { bootId?: string; statusSeq: number; lastSeenMs: number }>();
+  private readonly latestObservedMsByDevice = new Map<string, number>();
 
   constructor(
     private readonly config: ConfigService,
     private readonly supabaseService: SupabaseService,
     private readonly telemetryGateway: TelemetryGateway,
     private readonly notificationsService: NotificationsService,
+    @Optional() private readonly liveLeaseService?: LiveLeaseService,
   ) {
     this.v2DedupFile = this.config?.get?.<string>('auth.v2DedupFile');
     this.loadV2DedupJournal();
+    this.liveLeaseService?.setPublishHandler((deviceId, payload) =>
+      this.publishLiveLease(deviceId, payload));
   }
 
   onModuleInit() {
@@ -79,6 +85,8 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
           'adht/weather/+/telemetry',
           'adht/weather/+/telemetry/log',
           'adht/weather/+/ack',
+          'adht/weather/+/status',
+          'adht/weather/+/events',
           'adht/weather/status',
         ],
         { qos: 1 },
@@ -314,7 +322,9 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     const v1TelemetryTopic = /^adht\/weather\/([^/]+)\/telemetry$/.exec(topic);
     const v2MinuteLogTopic = /^adht\/weather\/([^/]+)\/telemetry\/log$/.exec(topic);
     const ackTopic = /^adht\/weather\/([^/]+)\/ack$/.exec(topic);
-    if (!v1TelemetryTopic && !v2MinuteLogTopic && !ackTopic && topic !== 'adht/weather/status') return;
+    const deviceStatusTopic = /^adht\/weather\/([^/]+)\/status$/.exec(topic);
+    const deviceEventsTopic = /^adht\/weather\/([^/]+)\/events$/.exec(topic);
+    if (!v1TelemetryTopic && !v2MinuteLogTopic && !ackTopic && !deviceStatusTopic && !deviceEventsTopic && topic !== 'adht/weather/status') return;
 
     let data: unknown;
     try {
@@ -328,8 +338,13 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    if (topic === 'adht/weather/status') {
-      this.telemetryGateway.broadcastStatus(data);
+    if (deviceStatusTopic || topic === 'adht/weather/status') {
+      await this.processDeviceStatus(deviceStatusTopic?.[1], data as Record<string, unknown>);
+      return;
+    }
+
+    if (deviceEventsTopic) {
+      await this.processDeviceEvent(deviceEventsTopic[1], data as Record<string, unknown>);
       return;
     }
 
@@ -343,7 +358,15 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
-    const telemetry = plainToInstance(CreateTelemetryDto, data);
+    const rawRecord = data as Record<string, unknown>;
+    const sensorOk = rawRecord.sensor_ok !== false && rawRecord.dht_ok !== false;
+    const dhtFault = rawRecord.dht_fault === true || rawRecord.dht_ok === false;
+    const sanitizedInput = { ...rawRecord };
+    delete sanitizedInput.sensor_ok;
+    delete sanitizedInput.dht_ok;
+    delete sanitizedInput.dht_fault;
+
+    const telemetry = plainToInstance(CreateTelemetryDto, sanitizedInput);
     const errors = await validate(telemetry, { whitelist: true, forbidUnknownValues: true });
     if (errors.length || telemetry.device_id !== v1TelemetryTopic![1]) {
       this.logger.warn('Ignored MQTT telemetry: invalid fields or device ID mismatch');
@@ -365,8 +388,80 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
         return;
       }
     }
-    this.telemetryGateway.broadcastTelemetry(telemetry);
-    await this.notificationsService.checkAndAlert(telemetry);
+
+    const observedMs = telemetry.timestamp ? telemetry.timestamp * 1000 : Date.now();
+    const prevObservedMs = this.latestObservedMsByDevice.get(telemetry.device_id) ?? 0;
+    if (observedMs >= prevObservedMs) {
+      this.latestObservedMsByDevice.set(telemetry.device_id, observedMs);
+      this.telemetryGateway.broadcastTelemetry(telemetry);
+    }
+    await this.notificationsService.checkAndAlert(telemetry, { sensorOk, dhtFault });
+  }
+
+  private async processDeviceStatus(
+    topicDeviceId: string | undefined,
+    data: Record<string, unknown>,
+  ): Promise<void> {
+    const payloadDeviceId =
+      typeof data.device_id === 'string'
+        ? data.device_id.trim()
+        : typeof data.device === 'string'
+          ? data.device.trim()
+          : '';
+    const deviceId = topicDeviceId ?? payloadDeviceId;
+    if (!deviceId || (topicDeviceId && payloadDeviceId && topicDeviceId !== payloadDeviceId)) {
+      return;
+    }
+
+    const status = data.status === 'online' ? 'online' : data.status === 'offline' ? 'offline' : null;
+    if (!status) return;
+
+    const bootId = typeof data.boot_id === 'string' ? data.boot_id.trim() : undefined;
+    const hasStatusSeq = typeof data.status_seq === 'number' && Number.isInteger(data.status_seq);
+    const statusSeq = hasStatusSeq ? (data.status_seq as number) : undefined;
+    const observedAt = typeof data.observed_at === 'string' ? data.observed_at : new Date().toISOString();
+    const observedMs = Date.parse(observedAt) || Date.now();
+    const prev = this.availabilityByDevice.get(deviceId);
+    if (prev) {
+      if (hasStatusSeq && prev.bootId && bootId && prev.bootId === bootId && statusSeq! < prev.statusSeq) return;
+      if (prev.bootId && bootId && prev.bootId !== bootId && observedMs < prev.lastSeenMs) return;
+    }
+
+    const sensorOk = data.sensor_ok !== false;
+    const dhtFault = data.dht_fault === true;
+    if (typeof this.supabaseService?.upsertStationAvailability === 'function') {
+      const res = await this.supabaseService.upsertStationAvailability({
+        deviceId,
+        deploymentId: typeof data.deployment_id === 'string' ? data.deployment_id : undefined,
+        bootId,
+        statusSeq,
+        status,
+        sensorOk,
+        dhtFault,
+        observedAt,
+      });
+      if (!res.applied) return;
+    }
+
+    this.availabilityByDevice.set(deviceId, {
+      bootId: bootId ?? prev?.bootId,
+      statusSeq: statusSeq ?? prev?.statusSeq ?? 0,
+      lastSeenMs: Math.max(prev?.lastSeenMs ?? 0, observedMs),
+    });
+    this.telemetryGateway.broadcastStatus({ ...data, device_id: deviceId, status, sensor_ok: sensorOk, dht_fault: dhtFault }, deviceId);
+  }
+
+  private async processDeviceEvent(deviceId: string, data: Record<string, unknown>): Promise<void> {
+    if (typeof data.device_id === 'string' && data.device_id.trim() && data.device_id.trim() !== deviceId) {
+      return;
+    }
+    await this.notificationsService?.handleDeviceEvent?.(deviceId, data);
+    (this.telemetryGateway as unknown as { broadcastEvent?: (id: string, payload: Record<string, unknown>) => void })
+      ?.broadcastEvent?.(deviceId, data);
+  }
+
+  publishLiveLease(deviceId: string, payload: LiveLeasePayload): Promise<boolean> {
+    return this.publishToDevice(deviceId, 'live', payload as unknown as Record<string, unknown>);
   }
 
   private deviceAckHandler?: (deviceId: string, payload: Record<string, unknown>) => void;
@@ -390,7 +485,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
 
   private async publishToDevice(
     deviceId: string,
-    action: 'command' | 'config',
+    action: 'command' | 'config' | 'live',
     payload: SendCommandDto | UpdateConfigDto | Record<string, unknown>,
   ): Promise<boolean> {
     if (!deviceId.trim() || /[/+#\u0000]/.test(deviceId)) {
