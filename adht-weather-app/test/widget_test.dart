@@ -90,6 +90,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            liveSocketEnabledProvider.overrideWithValue(false),
             weatherRepositoryProvider.overrideWithValue(
               _TestStubWeatherRepository(),
             ),
@@ -223,5 +224,62 @@ void main() {
       expect(humCfg.maxY, 100.0);
       expect(humCfg.interval, 25.0);
     });
+
+    testWidgets(
+      'P07 live telemetry & status only update active station and render fault badge',
+      (WidgetTester tester) async {
+        final container = ProviderContainer(
+          overrides: [
+            liveSocketEnabledProvider.overrideWithValue(false),
+            weatherRepositoryProvider.overrideWithValue(
+              _TestStubWeatherRepository(),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const WeatherMonitoringApp(),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        final notifier = container.read(weatherDashboardProvider.notifier);
+
+        // Cross-station telemetry must be ignored
+        notifier.applyLiveTelemetry({
+          'device_id': 'adht_weather_02',
+          'temp': 44.4,
+          'humi': 10.0,
+          'rain_rate': 99.0,
+          'wind_speed': 20.0,
+        });
+        await tester.pump();
+        expect(find.text('44.4'), findsNothing);
+
+        // Active station telemetry & status fault update UI
+        notifier.applyLiveTelemetry({
+          'device_id': 'adht_weather_01',
+          'temp': 33.2,
+          'humi': 65.0,
+          'rain_rate': 0.0,
+          'wind_speed': 3.5,
+        });
+        notifier.applyLiveStatus({
+          'device_id': 'adht_weather_01',
+          'status': 'online',
+          'sensor_ok': false,
+          'dht_fault': true,
+        });
+        await tester.pump();
+
+        expect(find.text('33.2'), findsOneWidget);
+        expect(find.textContaining('Trạm Online'), findsOneWidget);
+        expect(find.textContaining('Lỗi cảm biến DHT'), findsOneWidget);
+      },
+    );
   });
 }

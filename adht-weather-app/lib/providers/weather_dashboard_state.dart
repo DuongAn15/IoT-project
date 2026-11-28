@@ -9,6 +9,8 @@ class WeatherDashboardState {
   final List<WeatherDailySummary> weeklySummaries;
   final DateTime lastUpdated;
   final bool isOffline;
+  final bool? stationOnline;
+  final bool dhtFault;
 
   const WeatherDashboardState({
     required this.current,
@@ -16,6 +18,8 @@ class WeatherDashboardState {
     required this.weeklySummaries,
     required this.lastUpdated,
     this.isOffline = false,
+    this.stationOnline,
+    this.dhtFault = false,
   });
 
   WeatherDashboardState copyWith({
@@ -24,6 +28,8 @@ class WeatherDashboardState {
     List<WeatherDailySummary>? weeklySummaries,
     DateTime? lastUpdated,
     bool? isOffline,
+    bool? stationOnline,
+    bool? dhtFault,
   }) {
     return WeatherDashboardState(
       current: current ?? this.current,
@@ -31,6 +37,8 @@ class WeatherDashboardState {
       weeklySummaries: weeklySummaries ?? this.weeklySummaries,
       lastUpdated: lastUpdated ?? this.lastUpdated,
       isOffline: isOffline ?? this.isOffline,
+      stationOnline: stationOnline ?? this.stationOnline,
+      dhtFault: dhtFault ?? this.dhtFault,
     );
   }
 }
