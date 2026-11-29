@@ -11,10 +11,10 @@ export interface ApiResponse<T> {
 @Injectable()
 export class TransformInterceptor<T> implements NestInterceptor<T, ApiResponse<T>> {
   intercept(context: ExecutionContext, next: CallHandler): Observable<ApiResponse<T>> {
-    const statusCode = context.switchToHttp().getResponse().statusCode;
+    const response = context.switchToHttp().getResponse();
     return next.handle().pipe(
       map((data) => ({
-        statusCode,
+        statusCode: response.statusCode,
         data,
         timestamp: new Date().toISOString(),
       })),

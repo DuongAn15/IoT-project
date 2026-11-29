@@ -41,6 +41,16 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(MqttService.name);
   private client?: MqttClient;
   public isConnected = false;
+  public isSubscribed = false;
+
+  private readonly metrics = {
+    v1: { received: 0, valid: 0, committed: 0, duplicate: 0, rejected: 0, failed: 0 },
+    v2: { received: 0, valid: 0, committed: 0, duplicate: 0, rejected: 0, failed: 0 },
+    droppedQueueFull: 0,
+    availabilityRpcFailed: 0,
+    lastIngestAt: null as string | null,
+    lastErrorAt: null as string | null,
+  };
 
   private readonly messageQueue: QueuedMqttMessage[] = [];
   private readonly activeDeviceWorkers = new Set<string>();
@@ -115,9 +125,11 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
         { qos: 1 },
         (error, granted) => {
           if (error || !granted?.length || granted.some((subscription) => subscription.qos === 128)) {
+            this.isSubscribed = false;
             this.logger.error('MQTT subscribe failed; check broker permissions');
             return;
           }
+          this.isSubscribed = true;
           this.logger.log('Subscribed to telemetry (v1/v2), ACK, and status topics');
           this.brokerConnectHandler?.();
           void this.liveLeaseService?.republishActiveLeases();
@@ -129,13 +141,16 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       this.enqueueMessage(topic, payload);
     });
     this.client.on('error', (error) => {
+      this.metrics.lastErrorAt = new Date().toISOString();
       this.logger.error(`MQTT error: ${error.message}`);
     });
     this.client.on('offline', () => {
       this.isConnected = false;
+      this.isSubscribed = false;
     });
     this.client.on('close', () => {
       this.isConnected = false;
+      this.isSubscribed = false;
     });
     this.client.on('reconnect', () => {
       this.logger.log('Reconnecting to MQTT broker');
@@ -144,6 +159,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleDestroy(): Promise<void> {
     this.isConnected = false;
+    this.isSubscribed = false;
     if (this.client) {
       await this.client.endAsync(true);
     }
@@ -151,12 +167,48 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
 
   enqueueMessage(topic: string, payload: Buffer): boolean {
     if (this.messageQueue.length >= MqttService.MAX_QUEUE_SIZE) {
+      this.metrics.droppedQueueFull++;
       this.logger.warn('MQTT ingestion queue full; dropping incoming message');
       return false;
     }
     this.messageQueue.push({ topic, payload });
     this.drainQueue();
     return true;
+  }
+
+  getObservabilitySnapshot() {
+    return {
+      mqtt_connected: this.isConnected,
+      mqtt_subscribed: this.isSubscribed,
+      queue_depth: this.messageQueue.length,
+      active_workers: this.activeWorkers,
+      active_devices: this.activeDeviceWorkers.size,
+      ingest: {
+        v1: { ...this.metrics.v1 },
+        v2: { ...this.metrics.v2 },
+        dropped_queue_full: this.metrics.droppedQueueFull,
+        availability_rpc_failed: this.metrics.availabilityRpcFailed,
+        last_ingest_at: this.metrics.lastIngestAt,
+        last_error_at: this.metrics.lastErrorAt,
+      },
+      stations: Object.fromEntries(
+        [...new Set([...this.availabilityByDevice.keys(), ...this.latestObservedMsByDevice.keys()])].map((id) => {
+          const a = this.availabilityByDevice.get(id);
+          return [
+            id,
+            {
+              status: a?.status ?? 'unknown',
+              sensor_ok: a?.sensorOk ?? true,
+              dht_fault: a?.dhtFault ?? false,
+              last_seen_at: a?.lastSeenMs ? new Date(a.lastSeenMs).toISOString() : null,
+              latest_observed_at: this.latestObservedMsByDevice.has(id)
+                ? new Date(this.latestObservedMsByDevice.get(id)!).toISOString()
+                : null,
+            },
+          ];
+        }),
+      ),
+    };
   }
 
   private extractDeviceQueueKey(topic: string): string {
@@ -261,11 +313,13 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
   }
 
   async processMinuteLogV2(topicDeviceId: string, raw: unknown): Promise<V2IngestResult> {
+    this.metrics.v2.received++;
     const deployments = this.config?.get?.<Record<string, string>>('auth.deviceDeployments');
     const nodeEnv = this.config?.get?.<string>('nodeEnv') || process.env.NODE_ENV || 'development';
     const expectedDeploymentId = deployments?.[topicDeviceId];
 
     if (nodeEnv === 'production' && !expectedDeploymentId) {
+      this.metrics.v2.rejected++;
       this.logger.warn(
         `Rejected MQTT v2 minute_log (identity_mismatch): no DEVICE_DEPLOYMENTS binding for ${topicDeviceId}`,
       );
@@ -283,6 +337,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       expectedDeploymentId,
     );
     if ('error' in validated) {
+      this.metrics.v2.rejected++;
       this.logger.warn(
         `Rejected MQTT v2 minute_log (${validated.error.code}): ${validated.error.message}`,
       );
@@ -293,6 +348,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
+    this.metrics.v2.valid++;
     const { record } = validated;
     const hasDbV2Persistence = typeof this.supabaseService.saveMinuteLogV2 === 'function';
 
@@ -300,15 +356,19 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       // Database unique constraint (weather_logs_v2) is the single source of truth.
       const dbResult = await this.supabaseService.saveMinuteLogV2(record);
       if (dbResult === 'duplicate') {
+        this.metrics.v2.duplicate++;
         return { status: 'duplicate' };
       }
       if (dbResult === 'conflict') {
+        this.metrics.v2.rejected++;
         this.logger.warn(
           `Conflict in DB on v2 minute_log identity ${record.identityKey}; keeping original record`,
         );
         return { status: 'rejected', errorCode: 'conflict', retryable: false };
       }
       if (dbResult === 'error') {
+        this.metrics.v2.failed++;
+        this.metrics.lastErrorAt = new Date().toISOString();
         this.logger.warn(`Failed to persist v2 minute_log ${record.identityKey}`);
         return { status: 'rejected', errorCode: 'storage_unavailable', retryable: true };
       }
@@ -316,9 +376,11 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       const existingHash = this.v2LogHashes.get(record.identityKey);
       if (existingHash !== undefined) {
         if (existingHash === record.payloadHash) {
+          this.metrics.v2.duplicate++;
           this.logger.debug(`Ignored duplicate v2 minute_log: ${record.identityKey}`);
           return { status: 'duplicate' };
         }
+        this.metrics.v2.rejected++;
         this.logger.warn(
           `Conflict on v2 minute_log identity ${record.identityKey}; keeping original record`,
         );
@@ -335,10 +397,22 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       });
 
       if (!saved) {
+        this.metrics.v2.failed++;
+        this.metrics.lastErrorAt = new Date().toISOString();
         this.logger.warn(`Failed to persist v2 minute_log ${record.identityKey}`);
         return { status: 'rejected', errorCode: 'storage_unavailable', retryable: true };
       }
       this.recordV2Hash(record.identityKey, record.payloadHash);
+    }
+
+    this.metrics.v2.committed++;
+    this.metrics.lastIngestAt = new Date().toISOString();
+    const v2ObservedMs = Date.parse(record.recorded_at);
+    if (Number.isFinite(v2ObservedMs)) {
+      const prevObservedMs = this.latestObservedMsByDevice.get(record.device_id) ?? 0;
+      if (v2ObservedMs > prevObservedMs) {
+        this.latestObservedMsByDevice.set(record.device_id, v2ObservedMs);
+      }
     }
 
     await this.notificationsService.checkAndAlert({
@@ -405,9 +479,11 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     delete sanitizedInput.dht_ok;
     delete sanitizedInput.dht_fault;
 
+    this.metrics.v1.received++;
     const telemetry = plainToInstance(CreateTelemetryDto, sanitizedInput);
     const errors = await validate(telemetry, { whitelist: true, forbidUnknownValues: true });
     if (errors.length || telemetry.device_id !== v1TelemetryTopic![1]) {
+      this.metrics.v1.rejected++;
       this.logger.warn('Ignored MQTT telemetry: invalid fields or device ID mismatch');
       return;
     }
@@ -422,23 +498,29 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     const dedupKey = this.getDedupKey(telemetry);
     if (dedupKey && this.hasProcessedOrInFlightSample(dedupKey)) {
+      this.metrics.v1.duplicate++;
       this.logger.debug(`Ignored duplicate MQTT telemetry: ${dedupKey}`);
       return;
     }
+    const nowMs = Date.now();
+    const hasTimestamp = typeof telemetry.timestamp === 'number' && Number.isFinite(telemetry.timestamp);
+    const observedMs = hasTimestamp ? telemetry.timestamp! * 1000 : nowMs;
+    const isWallClockTimestamp = hasTimestamp && telemetry.timestamp! >= 1_700_000_000;
+    const isInvalidTimestamp = hasTimestamp && !isWallClockTimestamp;
+    const isTooFarInFuture = isWallClockTimestamp && observedMs - nowMs > MqttService.MAX_TELEMETRY_FUTURE_SKEW_MS;
+    if (isInvalidTimestamp || isTooFarInFuture) {
+      this.metrics.v1.rejected++;
+      return;
+    }
+    this.metrics.v1.valid++;
     if (dedupKey) {
       this.inFlightSamples.add(dedupKey);
     }
 
     try {
       this.logger.debug('Received valid MQTT telemetry');
-      const nowMs = Date.now();
-      const hasTimestamp = typeof telemetry.timestamp === 'number' && Number.isFinite(telemetry.timestamp);
-      const observedMs = hasTimestamp ? telemetry.timestamp! * 1000 : nowMs;
       const prevObservedMs = this.latestObservedMsByDevice.get(telemetry.device_id) ?? 0;
-      const isWallClockTimestamp = hasTimestamp && telemetry.timestamp! >= 1_700_000_000;
-      const isInvalidTimestamp = hasTimestamp && !isWallClockTimestamp;
       const isTooOld = isWallClockTimestamp && nowMs - observedMs > MqttService.MAX_TELEMETRY_ALERT_AGE_MS;
-      const isTooFarInFuture = isWallClockTimestamp && observedMs - nowMs > MqttService.MAX_TELEMETRY_FUTURE_SKEW_MS;
 
       const bootId = telemetry.boot_id?.trim();
       const hasSeq = typeof telemetry.sequence === 'number' && Number.isFinite(telemetry.sequence);
@@ -480,12 +562,18 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
           ...(isWallClockTimestamp ? { recorded_at: new Date(observedMs).toISOString() } : {}),
         });
         if (!saved) {
+          this.metrics.v1.failed++;
+          this.metrics.lastErrorAt = new Date().toISOString();
           this.logger.warn(`Skipped broadcast/alert because persistence failed for ${telemetry.device_id}`);
           return;
         }
+        this.metrics.v1.committed++;
+        this.metrics.lastIngestAt = new Date().toISOString();
         if (dedupKey) {
           this.recordBoundedKey(this.persistedSamples, this.persistedOrder, dedupKey);
         }
+      } else if (isInvalidTimestamp || isTooFarInFuture) {
+        this.metrics.v1.rejected++;
       }
 
       if (isCurrentTelemetry) {
@@ -608,10 +696,18 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
           observedAt,
         });
       } catch (err) {
+        this.metrics.availabilityRpcFailed++;
+        this.metrics.lastErrorAt = new Date().toISOString();
         this.logger.warn(`Availability upsert threw for ${deviceId}: ${err instanceof Error ? err.message : String(err)}`);
         return;
       }
-      if (!res.applied) return;
+      if (!res.applied) {
+        if (res.reason === 'rpc_error') {
+          this.metrics.availabilityRpcFailed++;
+          this.metrics.lastErrorAt = new Date().toISOString();
+        }
+        return;
+      }
       if (typeof res.availability?.sensor_ok === 'boolean') {
         effectiveSensorOk = res.availability.sensor_ok;
       }

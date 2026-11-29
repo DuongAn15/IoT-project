@@ -49,6 +49,9 @@ export class NotificationsService implements OnModuleDestroy {
   private readonly thresholds: AppConfig['thresholds'];
   private readonly alerts = new Map<string, { inFlight: boolean; sentAt?: number }>();
   private readonly policyCache = new Map<string, StationAlertPolicy>();
+  private fcmSent = 0;
+  private fcmFailed = 0;
+  private lastFcmErrorAt: string | null = null;
 
   constructor(
     private readonly config: ConfigService,
@@ -208,10 +211,21 @@ export class NotificationsService implements OnModuleDestroy {
   async sendPushNotification(title: string, body: string, data?: Record<string, string>): Promise<void> {
     try {
       await this.messaging.send({ topic: this.topic, notification: { title, body }, ...(data ? { data } : {}) });
+      this.fcmSent++;
     } catch {
+      this.fcmFailed++;
+      this.lastFcmErrorAt = new Date().toISOString();
       this.logger.error('Failed to send FCM topic notification');
       throw new ServiceUnavailableException('Unable to send push notification');
     }
+  }
+
+  getMetrics() {
+    return {
+      fcm_sent: this.fcmSent,
+      fcm_failed: this.fcmFailed,
+      last_fcm_error_at: this.lastFcmErrorAt,
+    };
   }
 
   async registerToken(token: string): Promise<{ status: 'success'; message: string }> {
