@@ -45,8 +45,17 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
   private readonly messageQueue: QueuedMqttMessage[] = [];
   private readonly activeDeviceWorkers = new Set<string>();
   private activeWorkers = 0;
-  private readonly seenSamples = new Set<string>();
-  private readonly seenOrder: string[] = [];
+  private readonly persistedSamples = new Set<string>();
+  private readonly persistedOrder: string[] = [];
+  private readonly liveProcessedSamples = new Set<string>();
+  private readonly liveProcessedOrder: string[] = [];
+  private readonly inFlightSamples = new Set<string>();
+  private readonly pendingOtherBootTelemetryByDevice = new Map<string, {
+    bootId: string;
+    telemetry: CreateTelemetryDto;
+    sensorOk: boolean;
+    dhtFault: boolean;
+  }>();
   private readonly v2LogHashes = new Map<string, string>();
   private readonly v2DedupFile?: string;
   private readonly availabilityByDevice = new Map<string, {
@@ -188,19 +197,23 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     return null;
   }
 
-  private isDuplicateSample(key: string): boolean {
-    if (this.seenSamples.has(key)) {
-      return true;
+  private hasProcessedOrInFlightSample(key: string): boolean {
+    return this.inFlightSamples.has(key) ||
+      this.liveProcessedSamples.has(key);
+  }
+
+  private recordBoundedKey(set: Set<string>, order: string[], key: string): void {
+    if (set.has(key)) {
+      return;
     }
-    this.seenSamples.add(key);
-    this.seenOrder.push(key);
-    if (this.seenOrder.length > MqttService.MAX_DEDUP_KEYS) {
-      const oldest = this.seenOrder.shift();
+    set.add(key);
+    order.push(key);
+    if (order.length > MqttService.MAX_DEDUP_KEYS) {
+      const oldest = order.shift();
       if (oldest) {
-        this.seenSamples.delete(oldest);
+        set.delete(oldest);
       }
     }
-    return false;
   }
 
   private loadV2DedupJournal(): void {
@@ -397,66 +410,98 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       return;
     }
 
+    await this.ingestTelemetryRecord(telemetry, sensorOk, dhtFault);
+  }
+
+  private async ingestTelemetryRecord(
+    telemetry: CreateTelemetryDto,
+    sensorOk: boolean,
+    dhtFault: boolean,
+  ): Promise<void> {
     const dedupKey = this.getDedupKey(telemetry);
-    if (dedupKey && this.isDuplicateSample(dedupKey)) {
+    if (dedupKey && this.hasProcessedOrInFlightSample(dedupKey)) {
       this.logger.debug(`Ignored duplicate MQTT telemetry: ${dedupKey}`);
       return;
     }
-
-    this.logger.debug('Received valid MQTT telemetry');
-    const nowMs = Date.now();
-    const hasTimestamp = typeof telemetry.timestamp === 'number' && Number.isFinite(telemetry.timestamp);
-    const observedMs = hasTimestamp ? telemetry.timestamp! * 1000 : nowMs;
-    const prevObservedMs = this.latestObservedMsByDevice.get(telemetry.device_id) ?? 0;
-    const isWallClockTimestamp = hasTimestamp && telemetry.timestamp! >= 1_700_000_000;
-    const isInvalidTimestamp = hasTimestamp && !isWallClockTimestamp;
-    const isTooOld = isWallClockTimestamp && nowMs - observedMs > MqttService.MAX_TELEMETRY_ALERT_AGE_MS;
-    const isTooFarInFuture = isWallClockTimestamp && observedMs - nowMs > MqttService.MAX_TELEMETRY_FUTURE_SKEW_MS;
-
-    const bootId = telemetry.boot_id?.trim();
-    const hasSeq = typeof telemetry.sequence === 'number' && Number.isFinite(telemetry.sequence);
-    const prevSeq = this.latestTelemetrySeqByDevice.get(telemetry.device_id);
-    const isStaleSameBootSeq = Boolean(bootId && hasSeq && prevSeq && prevSeq.bootId === bootId && telemetry.sequence! <= prevSeq.sequence);
-
-    const availability = this.availabilityByDevice.get(telemetry.device_id);
-    const isOtherBootTelemetry = Boolean(
-      availability?.bootId && bootId && availability.bootId !== bootId,
-    );
-    const isOfflineBootTelemetry = availability?.status === 'offline' &&
-      (!availability.bootId || !bootId || availability.bootId === bootId);
-
-    const isCurrentTelemetry =
-      !isInvalidTimestamp &&
-      !isTooOld &&
-      !isTooFarInFuture &&
-      !isStaleSameBootSeq &&
-      !isOtherBootTelemetry &&
-      !isOfflineBootTelemetry &&
-      observedMs >= prevObservedMs;
-    const isHistoricalTelemetry =
-      isWallClockTimestamp &&
-      !isTooFarInFuture &&
-      (isTooOld || isStaleSameBootSeq || isOtherBootTelemetry || isOfflineBootTelemetry || observedMs < prevObservedMs);
-
-    const v2CutoverEnabled = this.config?.get?.<boolean>('auth.v2CutoverEnabled') ?? false;
-    if (!v2CutoverEnabled && (isCurrentTelemetry || isHistoricalTelemetry)) {
-      const saved = await this.supabaseService.saveTelemetry({
-        ...telemetry,
-        ...(isWallClockTimestamp ? { recorded_at: new Date(observedMs).toISOString() } : {}),
-      });
-      if (!saved) {
-        this.logger.warn(`Skipped broadcast/alert because persistence failed for ${telemetry.device_id}`);
-        return;
-      }
+    if (dedupKey) {
+      this.inFlightSamples.add(dedupKey);
     }
 
-    if (isCurrentTelemetry) {
-      this.latestObservedMsByDevice.set(telemetry.device_id, observedMs);
-      if (bootId && hasSeq) {
-        this.latestTelemetrySeqByDevice.set(telemetry.device_id, { bootId, sequence: telemetry.sequence! });
+    try {
+      this.logger.debug('Received valid MQTT telemetry');
+      const nowMs = Date.now();
+      const hasTimestamp = typeof telemetry.timestamp === 'number' && Number.isFinite(telemetry.timestamp);
+      const observedMs = hasTimestamp ? telemetry.timestamp! * 1000 : nowMs;
+      const prevObservedMs = this.latestObservedMsByDevice.get(telemetry.device_id) ?? 0;
+      const isWallClockTimestamp = hasTimestamp && telemetry.timestamp! >= 1_700_000_000;
+      const isInvalidTimestamp = hasTimestamp && !isWallClockTimestamp;
+      const isTooOld = isWallClockTimestamp && nowMs - observedMs > MqttService.MAX_TELEMETRY_ALERT_AGE_MS;
+      const isTooFarInFuture = isWallClockTimestamp && observedMs - nowMs > MqttService.MAX_TELEMETRY_FUTURE_SKEW_MS;
+
+      const bootId = telemetry.boot_id?.trim();
+      const hasSeq = typeof telemetry.sequence === 'number' && Number.isFinite(telemetry.sequence);
+      const prevSeq = this.latestTelemetrySeqByDevice.get(telemetry.device_id);
+      const isStaleSameBootSeq = Boolean(bootId && hasSeq && prevSeq && prevSeq.bootId === bootId && telemetry.sequence! <= prevSeq.sequence);
+
+      const availability = this.availabilityByDevice.get(telemetry.device_id);
+      const isOtherBootTelemetry = Boolean(
+        availability?.bootId && bootId && availability.bootId !== bootId,
+      );
+      const isOfflineBootTelemetry = availability?.status === 'offline' &&
+        (!availability.bootId || !bootId || availability.bootId === bootId);
+
+      const isCurrentTelemetry =
+        !isInvalidTimestamp &&
+        !isTooOld &&
+        !isTooFarInFuture &&
+        !isStaleSameBootSeq &&
+        !isOtherBootTelemetry &&
+        !isOfflineBootTelemetry &&
+        observedMs >= prevObservedMs;
+      const isHistoricalTelemetry =
+        isWallClockTimestamp &&
+        !isTooFarInFuture &&
+        (isTooOld || isStaleSameBootSeq || isOtherBootTelemetry || isOfflineBootTelemetry || observedMs < prevObservedMs);
+
+      const v2CutoverEnabled = this.config?.get?.<boolean>('auth.v2CutoverEnabled') ?? false;
+      const alreadyPersisted = Boolean(dedupKey && this.persistedSamples.has(dedupKey));
+      if (!v2CutoverEnabled && !alreadyPersisted && (isCurrentTelemetry || isHistoricalTelemetry)) {
+        const saved = await this.supabaseService.saveTelemetry({
+          ...telemetry,
+          ...(isWallClockTimestamp ? { recorded_at: new Date(observedMs).toISOString() } : {}),
+        });
+        if (!saved) {
+          this.logger.warn(`Skipped broadcast/alert because persistence failed for ${telemetry.device_id}`);
+          return;
+        }
+        if (dedupKey) {
+          this.recordBoundedKey(this.persistedSamples, this.persistedOrder, dedupKey);
+        }
       }
-      this.telemetryGateway.broadcastTelemetry(telemetry);
-      await this.notificationsService.checkAndAlert(telemetry, { sensorOk, dhtFault });
+
+      if (isCurrentTelemetry) {
+        if (dedupKey) {
+          this.recordBoundedKey(this.liveProcessedSamples, this.liveProcessedOrder, dedupKey);
+        }
+        this.latestObservedMsByDevice.set(telemetry.device_id, observedMs);
+        if (bootId && hasSeq) {
+          this.latestTelemetrySeqByDevice.set(telemetry.device_id, { bootId, sequence: telemetry.sequence! });
+        }
+        this.telemetryGateway.broadcastTelemetry(telemetry);
+        await this.notificationsService.checkAndAlert(telemetry, { sensorOk, dhtFault });
+      } else if (isOtherBootTelemetry && bootId && !isInvalidTimestamp && !isTooOld && !isTooFarInFuture) {
+        // Telemetry for a new boot may arrive before its online status; hold it until status confirms the boot.
+        this.pendingOtherBootTelemetryByDevice.set(telemetry.device_id, {
+          bootId,
+          telemetry,
+          sensorOk,
+          dhtFault,
+        });
+      }
+    } finally {
+      if (dedupKey) {
+        this.inFlightSamples.delete(dedupKey);
+      }
     }
   }
 
@@ -546,6 +591,14 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       { ...data, device_id: deviceId, status, sensor_ok: effectiveSensorOk, dht_fault: effectiveDhtFault },
       deviceId,
     );
+
+    if (status === 'online' && bootId) {
+      const pending = this.pendingOtherBootTelemetryByDevice.get(deviceId);
+      if (pending && pending.bootId === bootId) {
+        this.pendingOtherBootTelemetryByDevice.delete(deviceId);
+        await this.ingestTelemetryRecord(pending.telemetry, pending.sensorOk, pending.dhtFault);
+      }
+    }
   }
 
   private async processDeviceEvent(deviceId: string, data: Record<string, unknown>): Promise<void> {

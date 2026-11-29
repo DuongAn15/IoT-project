@@ -769,6 +769,51 @@ test('MqttService ignores old-boot telemetry without timestamp', async () => {
   assert.equal(alerts.length, 0);
 });
 
+test('MqttService delivers live and alert when telemetry for a new boot arrives before its online status', async () => {
+  const saved = [];
+  const broadcasts = [];
+  const alerts = [];
+  const mqtt = new MqttService(
+    { get() { return undefined; } },
+    {
+      async upsertStationAvailability() { return { applied: true }; },
+      async saveTelemetry(t) { saved.push(t); return true; },
+    },
+    { broadcastStatus() {}, broadcastTelemetry(t) { broadcasts.push(t); } },
+    { async checkAndAlert(t) { alerts.push(t); } },
+  );
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  // 1. Old boot is currently online
+  await mqtt.handleMessage('adht/weather/adht_weather_01/status', Buffer.from(JSON.stringify({
+    device_id: 'adht_weather_01', boot_id: 'old', boot_counter: 1, status_seq: 1, status: 'online',
+  })));
+
+  // 2. Telemetry new:1 arrives before status new
+  const newTelemetryPayload = Buffer.from(JSON.stringify({
+    device_id: 'adht_weather_01', boot_id: 'new', sequence: 1, sample_id: 'adht_weather_01:new:1',
+    timestamp: nowSec, temp: 42, humi: 70, wind_speed: 2, rain_rate: 0, rain_total: 0,
+  }));
+  await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', newTelemetryPayload);
+  assert.equal(saved.length, 1);
+  assert.equal(broadcasts.length, 0);
+  assert.equal(alerts.length, 0);
+
+  // 3. Status new arrives -> promotes pending telemetry to live & alerts without duplicating DB save
+  await mqtt.handleMessage('adht/weather/adht_weather_01/status', Buffer.from(JSON.stringify({
+    device_id: 'adht_weather_01', boot_id: 'new', boot_counter: 2, status_seq: 1, status: 'online',
+  })));
+  assert.equal(saved.length, 1);
+  assert.equal(broadcasts.length, 1);
+  assert.equal(alerts.length, 1);
+
+  // 4. Retrying telemetry new:1 after status new does not duplicate DB save, live broadcast, or alert
+  await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', newTelemetryPayload);
+  assert.equal(saved.length, 1);
+  assert.equal(broadcasts.length, 1);
+  assert.equal(alerts.length, 1);
+});
+
 test('MqttService rejects delayed online/old without observed_at and keeps boot=new for telemetry/new', async () => {
   const statusBroadcasts = [];
   const telemetryBroadcasts = [];
@@ -962,4 +1007,49 @@ test('MqttService rejects invalid epoch timestamps instead of alerting', async (
   })));
   assert.equal(broadcasts.length, 0);
   assert.equal(alerts.length, 0);
+});
+
+test('MqttService delivers live and alert when telemetry for a new boot arrives before its online status', async () => {
+  const saved = [];
+  const broadcasts = [];
+  const alerts = [];
+  const mqtt = new MqttService(
+    { get() { return undefined; } },
+    {
+      async upsertStationAvailability() { return { applied: true }; },
+      async saveTelemetry(t) { saved.push(t); return true; },
+    },
+    { broadcastStatus() {}, broadcastTelemetry(t) { broadcasts.push(t); } },
+    { async checkAndAlert(t) { alerts.push(t); } },
+  );
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  // 1. Old boot is currently online
+  await mqtt.handleMessage('adht/weather/adht_weather_01/status', Buffer.from(JSON.stringify({
+    device_id: 'adht_weather_01', boot_id: 'old', boot_counter: 1, status_seq: 1, status: 'online',
+  })));
+
+  // 2. Telemetry new:1 arrives before status new
+  const newTelemetryPayload = Buffer.from(JSON.stringify({
+    device_id: 'adht_weather_01', boot_id: 'new', sequence: 1, sample_id: 'adht_weather_01:new:1',
+    timestamp: nowSec, temp: 42, humi: 70, wind_speed: 2, rain_rate: 0, rain_total: 0,
+  }));
+  await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', newTelemetryPayload);
+  assert.equal(saved.length, 1);
+  assert.equal(broadcasts.length, 0);
+  assert.equal(alerts.length, 0);
+
+  // 3. Status new arrives -> promotes pending telemetry to live & alerts without duplicating DB save
+  await mqtt.handleMessage('adht/weather/adht_weather_01/status', Buffer.from(JSON.stringify({
+    device_id: 'adht_weather_01', boot_id: 'new', boot_counter: 2, status_seq: 1, status: 'online',
+  })));
+  assert.equal(saved.length, 1);
+  assert.equal(broadcasts.length, 1);
+  assert.equal(alerts.length, 1);
+
+  // 4. Retrying telemetry new:1 after status new does not duplicate DB save, live broadcast, or alert
+  await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', newTelemetryPayload);
+  assert.equal(saved.length, 1);
+  assert.equal(broadcasts.length, 1);
+  assert.equal(alerts.length, 1);
 });

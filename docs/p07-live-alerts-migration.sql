@@ -196,7 +196,10 @@ CREATE OR REPLACE FUNCTION public.claim_alert_delivery(
   p_claim_token text DEFAULT NULL
 ) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE existing_row public.alert_deliveries%ROWTYPE;
+DECLARE claimed_row integer;
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_device || ':' || p_alert_type, 1));
+
   IF NOT p_active THEN
     UPDATE public.alert_deliveries SET is_active = false
       WHERE device_id = p_device AND alert_type = p_alert_type AND is_active = true;
@@ -225,9 +228,16 @@ BEGIN
     last_event_id = coalesce(EXCLUDED.last_event_id, public.alert_deliveries.last_event_id),
     claim_token = EXCLUDED.claim_token,
     last_sent_at = EXCLUDED.last_sent_at,
-    cooldown_until = EXCLUDED.cooldown_until;
+    cooldown_until = EXCLUDED.cooldown_until
+  WHERE (p_event_id IS NULL OR public.alert_deliveries.last_event_id IS DISTINCT FROM p_event_id)
+    AND (
+      NOT public.alert_deliveries.is_active
+      OR public.alert_deliveries.cooldown_until IS NULL
+      OR public.alert_deliveries.cooldown_until <= now()
+    )
+  RETURNING 1 INTO claimed_row;
 
-  RETURN true;
+  RETURN FOUND;
 END $$;
 
 DROP FUNCTION IF EXISTS public.release_alert_delivery(text,text);
@@ -237,6 +247,7 @@ CREATE OR REPLACE FUNCTION public.release_alert_delivery(
   p_claim_token text
 ) RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended(p_device || ':' || p_alert_type, 1));
   UPDATE public.alert_deliveries
     SET is_active = false, cooldown_until = NULL, last_event_id = NULL
     WHERE device_id = p_device AND alert_type = p_alert_type AND claim_token = p_claim_token;
