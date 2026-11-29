@@ -379,7 +379,11 @@ void main() {
     );
 
     final container = ProviderContainer(
-      overrides: [weatherRepositoryProvider.overrideWithValue(repo)],
+      overrides: [
+        liveSocketEnabledProvider.overrideWithValue(false),
+        weatherRepositoryProvider.overrideWithValue(repo),
+        deviceApiServiceProvider.overrideWithValue(_AvailabilityApi()),
+      ],
     );
     addTearDown(container.dispose);
 
@@ -455,6 +459,7 @@ void main() {
         liveSocketEnabledProvider.overrideWithValue(false),
         selectedDeviceIdProvider.overrideWith((ref) => 'adht_weather_01'),
         weatherRepositoryProvider.overrideWithValue(repo),
+        deviceApiServiceProvider.overrideWithValue(_AvailabilityApi()),
       ],
     );
     addTearDown(container.dispose);
@@ -586,6 +591,7 @@ void main() {
       liveSocketEnabledProvider.overrideWithValue(false),
       selectedDeviceIdProvider.overrideWith((ref) => 'adht_weather_01'),
       weatherRepositoryProvider.overrideWithValue(repo),
+      deviceApiServiceProvider.overrideWithValue(_AvailabilityApi()),
     ]);
     addTearDown(container.dispose);
     await container.read(weatherDashboardProvider.future);
