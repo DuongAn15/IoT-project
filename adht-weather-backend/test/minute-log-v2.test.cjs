@@ -64,6 +64,8 @@ test('MqttService v2 receiver is idempotent on duplicates, flags conflicts, and 
   );
 
   const valid = readFixture('minute-log-valid.json');
+  valid.interval_start = new Date(Date.now() - 65_000).toISOString();
+  valid.interval_end = new Date(Date.now() - 5_000).toISOString();
 
   // 1. Transient DB failure -> storage_unavailable, retryable=true, not cached as persisted
   const failed = await service.processMinuteLogV2(valid.device_id, valid);

@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { ApiBearerAuth, ApiOperation, ApiResponse, ApiSecurity, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { ApiAuthGuard } from '../../common/guards/api-auth.guard';
+import { SupabaseService } from '../database/supabase.service';
 import { MqttService } from '../mqtt/mqtt.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
@@ -19,6 +20,7 @@ export class HealthController {
     private readonly mqttService: MqttService,
     @Optional() private readonly notificationsService?: NotificationsService,
     @Optional() private readonly configService?: ConfigService,
+    @Optional() private readonly supabaseService?: SupabaseService,
   ) {}
 
   @Get()
@@ -36,21 +38,25 @@ export class HealthController {
   @UseGuards(ApiAuthGuard)
   @ApiBearerAuth()
   @ApiSecurity('x-api-key')
-  @ApiOperation({ summary: 'Kiểm tra readiness (MQTT connected + SUBACK + DB config)' })
+  @ApiOperation({ summary: 'Kiểm tra readiness (MQTT connected + SUBACK + DB config/ping cache)' })
   @ApiResponse({ status: 200, description: 'Backend sẵn sàng nhận dữ liệu MQTT và ghi DB' })
-  @ApiResponse({ status: 503, description: 'MQTT chưa kết nối/SUBACK hoặc thiếu cấu hình DB' })
-  ready(@Res({ passthrough: true }) res: Response) {
+  @ApiResponse({ status: 503, description: 'MQTT chưa kết nối/SUBACK hoặc DB không khả dụng' })
+  async ready(@Res({ passthrough: true }) res: Response) {
     const snapshot = this.mqttService.getObservabilitySnapshot();
     const dbConfigured = this.configService
       ? Boolean(this.configService.get<string>('supabase.url') && this.configService.get<string>('supabase.serviceRoleKey'))
       : true;
-    const isReady = snapshot.mqtt_connected && snapshot.mqtt_subscribed && dbConfigured;
+    const dbReachable = dbConfigured && typeof this.supabaseService?.checkReadiness === 'function'
+      ? await this.supabaseService.checkReadiness()
+      : dbConfigured;
+    const isReady = snapshot.mqtt_connected && snapshot.mqtt_subscribed && dbConfigured && dbReachable;
     res.status(isReady ? HttpStatus.OK : HttpStatus.SERVICE_UNAVAILABLE);
     return {
       status: isReady ? 'ready' : 'degraded',
       mqtt_connected: snapshot.mqtt_connected,
       mqtt_subscribed: snapshot.mqtt_subscribed,
       db_configured: dbConfigured,
+      db_reachable: dbReachable,
       queue_depth: snapshot.queue_depth,
       active_workers: snapshot.active_workers,
       uptime_sec: Math.round(process.uptime()),

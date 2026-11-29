@@ -48,6 +48,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     v2: { received: 0, valid: 0, committed: 0, duplicate: 0, rejected: 0, failed: 0 },
     droppedQueueFull: 0,
     availabilityRpcFailed: 0,
+    availabilityReadFailed: 0,
     lastIngestAt: null as string | null,
     lastErrorAt: null as string | null,
   };
@@ -80,6 +81,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     dhtFault?: boolean;
   }>();
   private readonly latestObservedMsByDevice = new Map<string, number>();
+  private readonly latestV2ObservedMsByDevice = new Map<string, number>();
   private readonly latestTelemetrySeqByDevice = new Map<string, { bootId: string; sequence: number }>();
 
   constructor(
@@ -188,12 +190,20 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
         v2: { ...this.metrics.v2 },
         dropped_queue_full: this.metrics.droppedQueueFull,
         availability_rpc_failed: this.metrics.availabilityRpcFailed,
+        availability_read_failed: this.metrics.availabilityReadFailed,
         last_ingest_at: this.metrics.lastIngestAt,
         last_error_at: this.metrics.lastErrorAt,
       },
       stations: Object.fromEntries(
-        [...new Set([...this.availabilityByDevice.keys(), ...this.latestObservedMsByDevice.keys()])].map((id) => {
+        [...new Set([
+          ...this.availabilityByDevice.keys(),
+          ...this.latestObservedMsByDevice.keys(),
+          ...this.latestV2ObservedMsByDevice.keys(),
+        ])].map((id) => {
           const a = this.availabilityByDevice.get(id);
+          const liveMs = this.latestObservedMsByDevice.get(id) ?? 0;
+          const v2Ms = this.latestV2ObservedMsByDevice.get(id) ?? 0;
+          const maxMs = Math.max(liveMs, v2Ms);
           return [
             id,
             {
@@ -201,9 +211,9 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
               sensor_ok: a?.sensorOk ?? true,
               dht_fault: a?.dhtFault ?? false,
               last_seen_at: a?.lastSeenMs ? new Date(a.lastSeenMs).toISOString() : null,
-              latest_observed_at: this.latestObservedMsByDevice.has(id)
-                ? new Date(this.latestObservedMsByDevice.get(id)!).toISOString()
-                : null,
+              latest_observed_at: maxMs > 0 ? new Date(maxMs).toISOString() : null,
+              latest_live_observed_at: liveMs > 0 ? new Date(liveMs).toISOString() : null,
+              latest_history_observed_at: v2Ms > 0 ? new Date(v2Ms).toISOString() : null,
             },
           ];
         }),
@@ -354,7 +364,15 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
 
     if (hasDbV2Persistence) {
       // Database unique constraint (weather_logs_v2) is the single source of truth.
-      const dbResult = await this.supabaseService.saveMinuteLogV2(record);
+      let dbResult: 'persisted' | 'duplicate' | 'conflict' | 'error';
+      try {
+        dbResult = await this.supabaseService.saveMinuteLogV2(record);
+      } catch {
+        this.metrics.v2.failed++;
+        this.metrics.lastErrorAt = new Date().toISOString();
+        this.logger.warn(`Failed to persist v2 minute_log ${record.identityKey}`);
+        return { status: 'rejected', errorCode: 'storage_unavailable', retryable: true };
+      }
       if (dbResult === 'duplicate') {
         this.metrics.v2.duplicate++;
         return { status: 'duplicate' };
@@ -387,14 +405,19 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
         return { status: 'rejected', errorCode: 'conflict', retryable: false };
       }
 
-      const saved = await this.supabaseService.saveTelemetry({
-        device_id: record.device_id,
-        temp: record.temp,
-        humi: record.humi,
-        rain_rate: record.rain_rate,
-        wind_speed: record.wind_speed,
-        recorded_at: record.recorded_at,
-      });
+      let saved = false;
+      try {
+        saved = await this.supabaseService.saveTelemetry({
+          device_id: record.device_id,
+          temp: record.temp,
+          humi: record.humi,
+          rain_rate: record.rain_rate,
+          wind_speed: record.wind_speed,
+          recorded_at: record.recorded_at,
+        });
+      } catch {
+        saved = false;
+      }
 
       if (!saved) {
         this.metrics.v2.failed++;
@@ -408,30 +431,63 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     this.metrics.v2.committed++;
     this.metrics.lastIngestAt = new Date().toISOString();
     const v2ObservedMs = Date.parse(record.recorded_at);
-    if (Number.isFinite(v2ObservedMs)) {
-      const prevObservedMs = this.latestObservedMsByDevice.get(record.device_id) ?? 0;
-      if (v2ObservedMs > prevObservedMs) {
-        this.latestObservedMsByDevice.set(record.device_id, v2ObservedMs);
-      }
+    const nowMs = Date.now();
+    const prevV2ObservedMs = this.latestV2ObservedMsByDevice.get(record.device_id) ?? 0;
+    if (Number.isFinite(v2ObservedMs) && v2ObservedMs > prevV2ObservedMs) {
+      this.latestV2ObservedMsByDevice.set(record.device_id, v2ObservedMs);
     }
 
-    await this.notificationsService.checkAndAlert({
-      device_id: record.device_id,
-      temp: record.temp,
-      humi: record.humi,
-      rain_rate: record.rain_rate,
-      wind_speed: record.wind_speed,
-    });
+    let availability: Awaited<ReturnType<MqttService['ensureAvailabilityLoaded']>>;
+    let availabilityReadFailed = false;
+    try {
+      availability = await this.ensureAvailabilityLoaded(record.device_id);
+    } catch {
+      availabilityReadFailed = true;
+      this.metrics.availabilityReadFailed++;
+      this.metrics.lastErrorAt = new Date().toISOString();
+    }
+    const isOtherBootV2 = Boolean(
+      availability?.bootId && record.boot_id && availability.bootId !== record.boot_id,
+    );
+    const isOfflineBootV2 = availability?.status === 'offline' &&
+      (!availability.bootId || !record.boot_id || availability.bootId === record.boot_id);
+    const isBeforeOnlineStatusV2 = availability?.status === 'online' &&
+      availability.statusObservedMs !== undefined &&
+      (!availability.bootId || !record.boot_id || availability.bootId === record.boot_id) &&
+      Math.floor(v2ObservedMs / 1000) < Math.floor(availability.statusObservedMs / 1000);
+
+    const prevLiveObservedMs = this.latestObservedMsByDevice.get(record.device_id) ?? 0;
+    const isFreshSyncedV2 =
+      record.clock_quality === 'synchronized' &&
+      Number.isFinite(v2ObservedMs) &&
+      nowMs - v2ObservedMs <= MqttService.MAX_TELEMETRY_ALERT_AGE_MS &&
+      v2ObservedMs - nowMs <= MqttService.MAX_TELEMETRY_FUTURE_SKEW_MS &&
+      v2ObservedMs >= prevV2ObservedMs &&
+      v2ObservedMs >= prevLiveObservedMs &&
+      !availabilityReadFailed &&
+      !isOtherBootV2 &&
+      !isOfflineBootV2 &&
+      !isBeforeOnlineStatusV2;
+    if (isFreshSyncedV2) {
+      const stationDhtFault = availability?.dhtFault === true || availability?.sensorOk === false;
+      const dhtWindowHealthy = record.dht_valid_count > 0 && record.temp_count > 0 && record.humi_count > 0;
+      const dhtHealthy = !stationDhtFault && dhtWindowHealthy;
+      await this.notificationsService.checkAndAlert(
+        {
+          device_id: record.device_id,
+          temp: record.temp,
+          humi: record.humi,
+          rain_rate: record.rain_rate,
+          wind_speed: record.wind_speed,
+        },
+        { sensorOk: dhtHealthy, dhtFault: !dhtHealthy, manageSensorFault: false, source: 'v2' },
+      );
+    }
 
     return { status: 'persisted' };
   }
 
   async handleMessage(topic: string, payload: Buffer): Promise<void> {
-    if (payload.length > MAX_V2_PAYLOAD_BYTES) {
-      this.logger.warn(`Ignored oversized MQTT payload (${payload.length} bytes) on ${topic}`);
-      return;
-    }
-
     const v1TelemetryTopic = /^adht\/weather\/([^/]+)\/telemetry$/.exec(topic);
     const v2MinuteLogTopic = /^adht\/weather\/([^/]+)\/telemetry\/log$/.exec(topic);
     const ackTopic = /^adht\/weather\/([^/]+)\/ack$/.exec(topic);
@@ -439,14 +495,46 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     const deviceEventsTopic = /^adht\/weather\/([^/]+)\/events$/.exec(topic);
     if (!v1TelemetryTopic && !v2MinuteLogTopic && !ackTopic && !deviceStatusTopic && !deviceEventsTopic && topic !== 'adht/weather/status') return;
 
+    if (payload.length > MAX_V2_PAYLOAD_BYTES) {
+      if (v1TelemetryTopic) {
+        this.metrics.v1.received++;
+        this.metrics.v1.rejected++;
+        this.metrics.lastErrorAt = new Date().toISOString();
+      } else if (v2MinuteLogTopic) {
+        this.metrics.v2.received++;
+        this.metrics.v2.rejected++;
+        this.metrics.lastErrorAt = new Date().toISOString();
+      }
+      this.logger.warn(`Ignored oversized MQTT payload (${payload.length} bytes) on ${topic}`);
+      return;
+    }
+
     let data: unknown;
     try {
       data = JSON.parse(payload.toString());
     } catch {
+      if (v1TelemetryTopic) {
+        this.metrics.v1.received++;
+        this.metrics.v1.rejected++;
+        this.metrics.lastErrorAt = new Date().toISOString();
+      } else if (v2MinuteLogTopic) {
+        this.metrics.v2.received++;
+        this.metrics.v2.rejected++;
+        this.metrics.lastErrorAt = new Date().toISOString();
+      }
       this.logger.warn('Ignored MQTT message: invalid JSON');
       return;
     }
     if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+      if (v1TelemetryTopic) {
+        this.metrics.v1.received++;
+        this.metrics.v1.rejected++;
+        this.metrics.lastErrorAt = new Date().toISOString();
+      } else if (v2MinuteLogTopic) {
+        this.metrics.v2.received++;
+        this.metrics.v2.rejected++;
+        this.metrics.lastErrorAt = new Date().toISOString();
+      }
       this.logger.warn('Ignored MQTT message: expected a JSON object');
       return;
     }
@@ -606,6 +694,10 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
           });
         }
       }
+    } catch (err) {
+      this.metrics.v1.failed++;
+      this.metrics.lastErrorAt = new Date().toISOString();
+      throw err;
     } finally {
       if (dedupKey) {
         this.inFlightSamples.delete(dedupKey);

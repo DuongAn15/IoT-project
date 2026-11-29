@@ -71,6 +71,8 @@ export class SupabaseService {
   private readonly client: SupabaseClient;
   private readonly table: string;
   private readonly v2Table?: string;
+  private dbReadyCache?: { ok: boolean; checkedAt: number };
+  private dbReadyInFlight?: Promise<boolean>;
 
 
   constructor(private readonly config: ConfigService) {
@@ -808,6 +810,51 @@ export class SupabaseService {
         recorded_at: new Date(bucketTime).toISOString(),
       };
     });
+  }
+
+  async checkReadiness(cacheTtlMs = 15_000, timeoutMs = 2_000): Promise<boolean> {
+    const now = Date.now();
+    if (this.dbReadyCache && now - this.dbReadyCache.checkedAt < cacheTtlMs) {
+      return this.dbReadyCache.ok;
+    }
+    if (this.dbReadyInFlight) {
+      return this.dbReadyInFlight;
+    }
+
+    let inFlightDone = false;
+    const probe = (async () => {
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const query = this.client.from('devices').select('device_id').limit(1) as unknown as {
+          abortSignal?: (signal: AbortSignal) => unknown;
+        };
+        const target = typeof query?.abortSignal === 'function' ? query.abortSignal(controller.signal) : query;
+        const queryPromise = Promise.resolve(target as Promise<{ error: unknown }>);
+        const timeoutPromise = new Promise<{ error: Error }>((resolve) => {
+          timer = setTimeout(() => {
+            controller.abort();
+            resolve({ error: new Error('db_readiness_timeout') });
+          }, timeoutMs);
+        });
+        const { error } = await Promise.race([queryPromise, timeoutPromise]);
+        const ok = !error;
+        this.dbReadyCache = { ok, checkedAt: Date.now() };
+        return ok;
+      } catch {
+        this.dbReadyCache = { ok: false, checkedAt: Date.now() };
+        return false;
+      } finally {
+        if (timer) clearTimeout(timer);
+        inFlightDone = true;
+        this.dbReadyInFlight = undefined;
+      }
+    })();
+
+    if (!inFlightDone) {
+      this.dbReadyInFlight = probe;
+    }
+    return probe;
   }
 
   private describeError(error: unknown): string {
