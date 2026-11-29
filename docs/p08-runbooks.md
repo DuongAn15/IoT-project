@@ -14,8 +14,18 @@ Tài liệu vận hành cho hệ thống ADHT Smart Weather Station (ESP32 Firmw
 
 ### 1.2. Thay board ESP32 (giữ `device_id`) hoặc xóa NVS
 - Firmware lưu `boot_counter` tăng dần trong NVS (`operationPrefs`).
-- Nếu thay board hoặc erase flash/NVS mà giữ nguyên `device_id`, `boot_counter` mới sẽ quay về `1` và bị RPC `upsert_station_availability` từ chối nếu nhỏ hơn DB.
-- **Thao tác bắt buộc trước khi cấp nguồn board thay thế:** reset `boot_counter = 0` và `status_seq = 0` cho `device_id` đó trong `public.station_availability` trên Supabase.
+- Nếu thay board hoặc erase flash/NVS mà giữ nguyên `device_id`, **không được chỉ reset `boot_counter = 0`** vì board cũ nếu vẫn chạy sẽ chiếm lại trạm. Phải thực hiện đúng quy trình sau:
+  1. Dừng phiên thiết bị cũ và xóa retained status của phiên cũ trên MQTT broker (`adht/weather/{device_id}/status`).
+  2. Cấp **`DEPLOYMENT_ID` mới** cho firmware của board mới và cập nhật `DEVICE_DEPLOYMENTS` trên Backend.
+  3. Trong Supabase SQL Editor, chạy cập nhật có điều kiện theo `deployment_id` cũ:
+     ```sql
+     UPDATE public.station_availability
+     SET deployment_id = 'NEW_DEPLOYMENT_ID', boot_id = NULL, boot_counter = NULL,
+         status_seq = 0, status = 'offline', last_seen_at = NULL,
+         online_status_observed_at = NULL, updated_at = now()
+     WHERE device_id = 'TARGET_DEVICE_ID' AND deployment_id = 'OLD_DEPLOYMENT_ID';
+     ```
+  4. Xác nhận đúng 1 hàng được cập nhật, restart Backend để xóa cache `availabilityByDevice` trong RAM, rồi mới cấp nguồn cho board mới. RPC sẽ từ chối status mang `deployment_id` cũ.
 
 ### 1.3. Retire / Tạm ngừng trạm
 1. Đảm bảo `ALLOWED_DEVICE_IDS` được cấu hình **non-empty** và loại `device_id` cần ngừng khỏi danh sách đó (lưu ý: nếu `ALLOWED_DEVICE_IDS` rỗng thì backend mặc định cho phép **tất cả** trạm). Nếu có broker ACL theo trạm hoặc muốn chặn ghi v2, cập nhật thêm `DEVICE_DEPLOYMENTS` / thu hồi quyền broker.
@@ -46,7 +56,7 @@ Tài liệu vận hành cho hệ thống ADHT Smart Weather Station (ESP32 Firmw
 
 1. **`API_AUTH_TOKEN` (có downtime ngắn cho bản App cũ):** Token được nhúng lúc compile trong Flutter (`api_constants.dart`), nên đổi token trên Backend sẽ khiến bản App cũ nhận `401` ngay lập tức (chưa hỗ trợ dual-token grace period). Cần build/phát hành bản App mới mang token mới rồi mới xoay token Backend.
 2. **`MQTT_USERNAME` / `MQTT_PASSWORD`:** Hiện tại firmware và backend dùng chung một cặp credential. Khi xoay vòng: tạo user mới trên broker → cập nhật Backend env và restart → flash firmware mới cho toàn bộ trạm → thu hồi credential cũ sau khi tất cả trạm đã chuyển sang `/health/metrics`.
-3. **`SUPABASE_SERVICE_ROLE_KEY` / `FIREBASE_CREDENTIALS_JSON`:** Tạo key mới trên Supabase/Firebase → cập nhật biến môi trường Render → kiểm tra `/health/ready` (`db_configured: true`) và gọi thử API/alert thật để xác nhận → thu hồi key cũ (lưu ý `/health/ready` chỉ kiểm tra cấu hình & MQTT, không tự gọi Supabase/Firebase để tránh tốn quota).
+3. **`SUPABASE_SERVICE_ROLE_KEY` / `FIREBASE_CREDENTIALS_JSON`:** Tạo key mới trên Supabase/Firebase → cập nhật biến môi trường Render → kiểm tra `GET /health/ready` (`db_configured: true`, `db_reachable: true` qua probe DB cache 15s) và kiểm tra gửi alert/đọc lịch sử thật → thu hồi key cũ.
 
 ---
 

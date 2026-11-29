@@ -53,7 +53,7 @@ Soạn bộ tài liệu vận hành trong `docs/runbooks/` (hoặc `docs/p08-run
 1. **Provision / Reassign / Retire trạm:** đăng ký `device_id`/`MAC`, `DEVICE_DEPLOYMENTS`, NVS `boot_counter` khi thay board, thu hồi trạm cũ.
 2. **Wi-Fi Setup / Recovery & Nút vật lý:** quy trình vào portal cấu hình, reset Wi-Fi, kiểm tra pull-up GPIO34/35.
 3. **Sự cố Clock/NTP, TLS/CA & NVS/Queue:** xử lý NTP chưa sync, hết hạn/sai CA cert, đầy backlog RAM (`12` bản ghi), lỗi NVS.
-4. **Credential Rotation:** quy trình xoay vòng `API_AUTH_TOKEN`, `MQTT_USERNAME`/`MQTT_PASSWORD`, `SUPABASE_SERVICE_ROLE_KEY`, `FIREBASE_CREDENTIALS_JSON` không downtime.
+4. **Credential Rotation:** quy trình xoay vòng `API_AUTH_TOKEN`, `MQTT_USERNAME`/`MQTT_PASSWORD`, `SUPABASE_SERVICE_ROLE_KEY`, `FIREBASE_CREDENTIALS_JSON` theo cửa sổ bảo trì (do `API_AUTH_TOKEN` compile trong App và MQTT credential dùng chung; giữ định hướng dual-token/per-device user nếu cần zero-downtime).
 5. **Replay / Rebuild & Incident Response:** xử lý backlog, đối chiếu v1/v2 cutover (`V2_CUTOVER_AT`), và quy trình **Rollback theo từng lớp** (App → BE → FW → DB additive).
 
 ### WS4 — Canary & Hardware Failure Verification Gate
