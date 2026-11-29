@@ -54,13 +54,14 @@ test('rejects topic/device_id mismatch and unknown calibration_version', () => {
 test('MqttService v2 receiver is idempotent on duplicates, flags conflicts, and retries after DB failure', async () => {
   let savedCalls = 0;
   let alertCalls = 0;
+  let alertOptions;
   let saveShouldFail = true;
 
   const service = new MqttService(
     {},
     { saveTelemetry: async () => { savedCalls++; return !saveShouldFail; } },
     { broadcastTelemetry: () => {}, broadcastStatus: () => {} },
-    { checkAndAlert: async () => { alertCalls++; } },
+    { checkAndAlert: async (_telemetry, options) => { alertCalls++; alertOptions = options; } },
   );
 
   const valid = readFixture('minute-log-valid.json');
@@ -79,6 +80,9 @@ test('MqttService v2 receiver is idempotent on duplicates, flags conflicts, and 
   const ok = await service.processMinuteLogV2(valid.device_id, valid);
   assert.equal(ok.status, 'persisted');
   assert.equal(alertCalls, 1);
+  assert.equal(alertOptions.source, 'v2');
+  assert.equal(alertOptions.observedAt, new Date(valid.interval_end).toISOString());
+  assert.equal(alertOptions.intervalStart, valid.interval_start);
 
   // 3. Exact duplicate -> idempotent, no extra DB/alert
   const dup = await service.processMinuteLogV2(valid.device_id, valid);

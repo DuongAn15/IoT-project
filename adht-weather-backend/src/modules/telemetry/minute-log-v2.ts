@@ -64,6 +64,7 @@ export interface DerivedMinuteLogRecord {
   boot_id: string;
   window_sequence: number;
   clock_quality: 'synchronized' | 'unsynchronized';
+  interval_start?: string;
   temp: number;
   humi: number;
   wind_speed: number;
@@ -305,6 +306,7 @@ export function validateAndDeriveMinuteLogV2(
       boot_id: raw.boot_id,
       window_sequence: raw.window_sequence,
       clock_quality: raw.clock_quality,
+      interval_start: raw.clock_quality === 'synchronized' ? raw.interval_start as string : undefined,
       temp: Number(tempAvg.toFixed(2)),
       humi: Number(humiAvg.toFixed(2)),
       wind_speed: Number(windAvg.toFixed(2)),

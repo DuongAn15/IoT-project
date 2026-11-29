@@ -480,7 +480,8 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
           rain_rate: record.rain_rate,
           wind_speed: record.wind_speed,
         },
-        { sensorOk: dhtHealthy, dhtFault: !dhtHealthy, manageSensorFault: false, source: 'v2' },
+        { sensorOk: dhtHealthy, dhtFault: !dhtHealthy, manageSensorFault: false, source: 'v2',
+          observedAt: record.recorded_at, intervalStart: record.interval_start },
       );
     }
 
@@ -673,7 +674,10 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
           this.latestTelemetrySeqByDevice.set(telemetry.device_id, { bootId, sequence: telemetry.sequence! });
         }
         this.telemetryGateway.broadcastTelemetry(telemetry);
-        await this.notificationsService.checkAndAlert(telemetry, { sensorOk, dhtFault });
+        await this.notificationsService.checkAndAlert(telemetry, {
+          sensorOk, dhtFault, source: 'live',
+          observedAt: isWallClockTimestamp ? new Date(observedMs).toISOString() : undefined,
+        });
       } else if (isOtherBootTelemetry && bootId && !isInvalidTimestamp && !isTooOld && !isTooFarInFuture) {
         // Telemetry for a new boot may arrive before its online status; hold the newest sample by sequence/observedMs.
         const existing = this.pendingOtherBootTelemetryByDevice.get(telemetry.device_id);

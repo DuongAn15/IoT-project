@@ -78,6 +78,8 @@ export class HealthController {
         fcm_sent: 0,
         fcm_failed: 0,
         last_fcm_error_at: null,
+        alert_evaluation_failed: 0,
+        last_alert_evaluation_error_at: null,
       },
     };
   }

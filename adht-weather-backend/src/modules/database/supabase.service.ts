@@ -285,6 +285,33 @@ export class SupabaseService {
     throw new Error('Invalid live lease count');
   }
 
+  async evaluateNumericAlert(args: {
+    deviceId: string;
+    alertType: 'HIGH_TEMP' | 'LOW_TEMP' | 'HIGH_HUMIDITY' | 'STRONG_WIND' | 'HEAVY_RAIN';
+    source: 'live' | 'v2';
+    active: boolean;
+    observedAt: string;
+    intervalStart?: string;
+    claimToken?: string;
+    cooldownSec?: number;
+  }): Promise<'send' | 'updated_no_send' | 'cleared' | 'ignored_stale' | 'ignored_overlap'> {
+    const { data, error } = await this.client.rpc('evaluate_numeric_alert', {
+      p_device: args.deviceId,
+      p_alert_type: args.alertType,
+      p_source: args.source,
+      p_active: args.active,
+      p_observed_at: args.observedAt,
+      p_interval_start: args.intervalStart ?? null,
+      p_cooldown_sec: args.cooldownSec ?? 300,
+      p_claim_token: args.claimToken ?? null,
+    });
+    if (error || !['send', 'updated_no_send', 'cleared', 'ignored_stale', 'ignored_overlap'].includes(data)) {
+      this.logger.warn(`Failed to evaluate numeric alert: ${this.describeError(error)}`);
+      throw new ServiceUnavailableException('Unable to evaluate numeric alert');
+    }
+    return data;
+  }
+
   async claimAlertDelivery(args: {
     deviceId: string;
     alertType: string;

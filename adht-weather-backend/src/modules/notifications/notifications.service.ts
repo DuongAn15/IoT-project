@@ -20,6 +20,8 @@ interface AlertCheckOptions {
   dhtFault?: boolean;
   manageSensorFault?: boolean;
   source?: 'live' | 'v2';
+  observedAt?: string;
+  intervalStart?: string;
 }
 interface DeviceEventContext {
   currentAvailability?: {
@@ -54,6 +56,8 @@ export class NotificationsService implements OnModuleDestroy {
   private fcmSent = 0;
   private fcmFailed = 0;
   private lastFcmErrorAt: string | null = null;
+  private alertEvaluationFailed = 0;
+  private lastAlertEvaluationErrorAt: string | null = null;
 
   constructor(
     private readonly config: ConfigService,
@@ -148,6 +152,31 @@ export class NotificationsService implements OnModuleDestroy {
     const source = options?.source ?? 'live';
     await Promise.all(
       candidates.map(async (alert) => {
+        // Numeric alerts use Postgres as the source of truth across backend restarts.
+        // SENSOR_FAULT continues to use its event/status transition path.
+        if (alert.type !== 'SENSOR_FAULT' &&
+            typeof this.supabaseService?.evaluateNumericAlert === 'function') {
+          if (!options?.observedAt || (source === 'v2' && !options.intervalStart)) return;
+          const claimToken = alert.active ? randomUUID() : undefined;
+          let decision: Awaited<ReturnType<SupabaseService['evaluateNumericAlert']>>;
+          try {
+            decision = await this.supabaseService.evaluateNumericAlert({
+              deviceId, alertType: alert.type, source, active: alert.active,
+              observedAt: options.observedAt, intervalStart: options.intervalStart,
+              cooldownSec: Math.floor(ALERT_COOLDOWN_MS / 1000), claimToken,
+            });
+          } catch {
+            this.alertEvaluationFailed++;
+            this.lastAlertEvaluationErrorAt = new Date().toISOString();
+            this.logger.warn('Numeric alert evaluation failed');
+            return;
+          }
+          if (decision === 'cleared') this.alerts.delete(`${deviceId}:${alert.type}`);
+          if (decision === 'send' && claimToken) {
+            await this.sendAlert(deviceId, alert, undefined, source, claimToken);
+          }
+          return;
+        }
         if (!alert.active) {
           const key = `${deviceId}:${alert.type}`;
           const existing = this.alerts.get(key);
@@ -234,6 +263,8 @@ export class NotificationsService implements OnModuleDestroy {
       fcm_sent: this.fcmSent,
       fcm_failed: this.fcmFailed,
       last_fcm_error_at: this.lastFcmErrorAt,
+      alert_evaluation_failed: this.alertEvaluationFailed,
+      last_alert_evaluation_error_at: this.lastAlertEvaluationErrorAt,
     };
   }
 
@@ -260,13 +291,14 @@ export class NotificationsService implements OnModuleDestroy {
     alert: Alert,
     eventId?: string,
     source: 'live' | 'v2' = 'live',
+    preclaimedToken?: string,
   ): Promise<void> {
     const key = `${deviceId}:${alert.type}`;
     const state = this.alerts.get(key);
-    if (state?.inFlight || (state?.sentAt !== undefined && Date.now() - state.sentAt < ALERT_COOLDOWN_MS)) return;
+    if (!preclaimedToken && (state?.inFlight || (state?.sentAt !== undefined && Date.now() - state.sentAt < ALERT_COOLDOWN_MS))) return;
 
-    const claimToken = randomUUID();
-    if (typeof this.supabaseService?.claimAlertDelivery === 'function') {
+    const claimToken = preclaimedToken ?? randomUUID();
+    if (!preclaimedToken && typeof this.supabaseService?.claimAlertDelivery === 'function') {
       const claimed = await this.supabaseService.claimAlertDelivery({
         deviceId,
         alertType: alert.type,
