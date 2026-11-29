@@ -21,7 +21,7 @@
 
 | Thành phần | Phiên bản / Contract hỗ trợ | Ràng buộc khi rollout & rollback |
 | --- | --- | --- |
-| **Database (Supabase)** | Migration P00–P07 (`devices`, `weather_logs`, `weather_minute_logs_v2`, `station_state`, `device_operations`, `station_availability`, `live_leases`, `alert_deliveries`) | Chỉ dùng additive migration; không drop bảng/cột legacy khi rollback App/BE/FW. |
+| **Database (Supabase)** | Migration P00–P07 (`devices`, `weather_logs`, `weather_logs_v2`, `station_state`, `device_operations`, `station_availability`, `live_leases`, `alert_deliveries`) | Chỉ dùng additive migration; không drop bảng/cột legacy khi rollback App/BE/FW. |
 | **Backend (`adht-weather-backend`)** | Dual receiver v1 (`.../telemetry`) + v2 (`.../telemetry/log`), WS `station:{device_id}`, REST `/api/weather/*` & `/api/devices/*` | Deploy BE trước FW/App; giữ nguyên `/health` liveness trả 200 kể cả khi MQTT tạm ngắt. |
 | **Firmware (`adht-weather-firmware`)** | `schema_version: 2`, `boot_counter` (NVS `operationPrefs`), `lease_version`, per-device `status`/`events` | Nếu xóa flash/NVS hoặc thay ESP32 giữ `device_id`, phải xử lý reset `boot_counter` theo hướng dẫn P07; rollback về FW cũ không gửi schema lạ. |
 | **Flutter App (`adht-weather-app`)** | SQLite local-first + WS live + REST `station_state.availability` | Tương thích ngược với API hiện tại; chỉ kích hoạt live/fault badge khi backend trả `availability`. |
