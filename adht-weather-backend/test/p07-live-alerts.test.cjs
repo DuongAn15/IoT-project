@@ -1275,6 +1275,7 @@ test('P07 keeps pre-status same-boot telemetry historical after reconnect', asyn
     assert.equal(live[0].sequence, 2);
     assert.equal(checked.length, 1);
     assert.equal(checked[0].options.dhtFault, currentFault);
+    assert.equal(checked[0].options.observedAt, new Date(nowSec * 1000).toISOString());
   }
 });
 

@@ -18,6 +18,10 @@ interface Alert {
 interface AlertCheckOptions {
   sensorOk?: boolean;
   dhtFault?: boolean;
+  manageSensorFault?: boolean;
+  source?: 'live' | 'v2';
+  observedAt?: string;
+  intervalStart?: string;
 }
 interface DeviceEventContext {
   currentAvailability?: {
@@ -47,8 +51,13 @@ export class NotificationsService implements OnModuleDestroy {
   private readonly messaging: Messaging;
   private readonly topic: string;
   private readonly thresholds: AppConfig['thresholds'];
-  private readonly alerts = new Map<string, { inFlight: boolean; sentAt?: number }>();
+  private readonly alerts = new Map<string, { inFlight: boolean; sentAt?: number; source?: 'live' | 'v2' }>();
   private readonly policyCache = new Map<string, StationAlertPolicy>();
+  private fcmSent = 0;
+  private fcmFailed = 0;
+  private lastFcmErrorAt: string | null = null;
+  private alertEvaluationFailed = 0;
+  private lastAlertEvaluationErrorAt: string | null = null;
 
   constructor(
     private readonly config: ConfigService,
@@ -126,7 +135,9 @@ export class NotificationsService implements OnModuleDestroy {
     const dhtHealthy = options?.sensorOk !== false && options?.dhtFault !== true;
 
     const candidates: Array<Alert & { active: boolean }> = [
-      { type: 'SENSOR_FAULT', active: !dhtHealthy, value: 0, threshold: 0, unit: '', title: 'Lỗi cảm biến trạm' },
+      ...(options?.manageSensorFault === false
+        ? []
+        : [{ type: 'SENSOR_FAULT' as const, active: !dhtHealthy, value: 0, threshold: 0, unit: '', title: 'Lỗi cảm biến trạm' }]),
       { type: 'HIGH_TEMP', active: policy.autoWarning && dhtHealthy && telemetry.temp >= policy.tempMax, value: telemetry.temp, threshold: policy.tempMax, unit: '°C', title: 'Cảnh báo nhiệt độ cao' },
       { type: 'LOW_TEMP', active: policy.autoWarning && dhtHealthy && telemetry.temp <= policy.tempMin, value: telemetry.temp, threshold: policy.tempMin, unit: '°C', title: 'Cảnh báo nhiệt độ thấp' },
       { type: 'HIGH_HUMIDITY', active: policy.autoWarning && dhtHealthy && telemetry.humi >= policy.humiMax, value: telemetry.humi, threshold: policy.humiMax, unit: '%', title: 'Cảnh báo độ ẩm cao' },
@@ -138,20 +149,50 @@ export class NotificationsService implements OnModuleDestroy {
       if (!state.inFlight && state.sentAt !== undefined && now - state.sentAt >= ALERT_COOLDOWN_MS) this.alerts.delete(key);
     }
 
+    const source = options?.source ?? 'live';
     await Promise.all(
       candidates.map(async (alert) => {
-        if (!alert.active) {
-          this.alerts.delete(`${deviceId}:${alert.type}`);
-          if (typeof this.supabaseService?.claimAlertDelivery === 'function') {
-            await this.supabaseService.claimAlertDelivery({
-              deviceId,
-              alertType: alert.type,
-              active: false,
+        // Numeric alerts use Postgres as the source of truth across backend restarts.
+        // SENSOR_FAULT continues to use its event/status transition path.
+        if (alert.type !== 'SENSOR_FAULT' &&
+            typeof this.supabaseService?.evaluateNumericAlert === 'function') {
+          if (!options?.observedAt || (source === 'v2' && !options.intervalStart)) return;
+          const claimToken = alert.active ? randomUUID() : undefined;
+          let decision: Awaited<ReturnType<SupabaseService['evaluateNumericAlert']>>;
+          try {
+            decision = await this.supabaseService.evaluateNumericAlert({
+              deviceId, alertType: alert.type, source, active: alert.active,
+              observedAt: options.observedAt, intervalStart: options.intervalStart,
+              cooldownSec: Math.floor(ALERT_COOLDOWN_MS / 1000), claimToken,
             });
+          } catch {
+            this.alertEvaluationFailed++;
+            this.lastAlertEvaluationErrorAt = new Date().toISOString();
+            this.logger.warn('Numeric alert evaluation failed');
+            return;
+          }
+          if (decision === 'cleared') this.alerts.delete(`${deviceId}:${alert.type}`);
+          if (decision === 'send' && claimToken) {
+            await this.sendAlert(deviceId, alert, undefined, source, claimToken);
           }
           return;
         }
-        await this.sendAlert(deviceId, alert);
+        if (!alert.active) {
+          const key = `${deviceId}:${alert.type}`;
+          const existing = this.alerts.get(key);
+          if (source === 'live' || existing?.source === 'v2') {
+            this.alerts.delete(key);
+            if (typeof this.supabaseService?.claimAlertDelivery === 'function') {
+              await this.supabaseService.claimAlertDelivery({
+                deviceId,
+                alertType: alert.type,
+                active: false,
+              });
+            }
+          }
+          return;
+        }
+        await this.sendAlert(deviceId, alert, undefined, source);
       }),
     );
   }
@@ -208,10 +249,23 @@ export class NotificationsService implements OnModuleDestroy {
   async sendPushNotification(title: string, body: string, data?: Record<string, string>): Promise<void> {
     try {
       await this.messaging.send({ topic: this.topic, notification: { title, body }, ...(data ? { data } : {}) });
+      this.fcmSent++;
     } catch {
+      this.fcmFailed++;
+      this.lastFcmErrorAt = new Date().toISOString();
       this.logger.error('Failed to send FCM topic notification');
       throw new ServiceUnavailableException('Unable to send push notification');
     }
+  }
+
+  getMetrics() {
+    return {
+      fcm_sent: this.fcmSent,
+      fcm_failed: this.fcmFailed,
+      last_fcm_error_at: this.lastFcmErrorAt,
+      alert_evaluation_failed: this.alertEvaluationFailed,
+      last_alert_evaluation_error_at: this.lastAlertEvaluationErrorAt,
+    };
   }
 
   async registerToken(token: string): Promise<{ status: 'success'; message: string }> {
@@ -232,13 +286,19 @@ export class NotificationsService implements OnModuleDestroy {
     }
   }
 
-  private async sendAlert(deviceId: string, alert: Alert, eventId?: string): Promise<void> {
+  private async sendAlert(
+    deviceId: string,
+    alert: Alert,
+    eventId?: string,
+    source: 'live' | 'v2' = 'live',
+    preclaimedToken?: string,
+  ): Promise<void> {
     const key = `${deviceId}:${alert.type}`;
     const state = this.alerts.get(key);
-    if (state?.inFlight || (state?.sentAt !== undefined && Date.now() - state.sentAt < ALERT_COOLDOWN_MS)) return;
+    if (!preclaimedToken && (state?.inFlight || (state?.sentAt !== undefined && Date.now() - state.sentAt < ALERT_COOLDOWN_MS))) return;
 
-    const claimToken = randomUUID();
-    if (typeof this.supabaseService?.claimAlertDelivery === 'function') {
+    const claimToken = preclaimedToken ?? randomUUID();
+    if (!preclaimedToken && typeof this.supabaseService?.claimAlertDelivery === 'function') {
       const claimed = await this.supabaseService.claimAlertDelivery({
         deviceId,
         alertType: alert.type,
@@ -250,7 +310,7 @@ export class NotificationsService implements OnModuleDestroy {
       if (!claimed) return;
     }
 
-    this.alerts.set(key, { inFlight: true });
+    this.alerts.set(key, { inFlight: true, source });
     try {
       const body = alert.type === 'SENSOR_FAULT'
         ? `Trạm ${deviceId}: cảm biến DHT đang gặp sự cố hoặc dữ liệu không hợp lệ`
@@ -261,7 +321,7 @@ export class NotificationsService implements OnModuleDestroy {
         value: String(alert.value),
         threshold: String(alert.threshold),
       });
-      this.alerts.set(key, { inFlight: false, sentAt: Date.now() });
+      this.alerts.set(key, { inFlight: false, sentAt: Date.now(), source });
     } catch {
       // Failed sends must roll back DB cooldown & RAM so retries can proceed immediately.
       this.alerts.delete(key);

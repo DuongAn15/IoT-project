@@ -44,8 +44,11 @@ void main() {
   group('SettingsScreen Widget Tests', () {
     testWidgets('renders station dropdown, 3 command buttons, config fields and save button', (tester) async {
       await tester.pumpWidget(
-        const ProviderScope(
-          child: MaterialApp(
+        ProviderScope(
+          overrides: [
+            deviceRepositoryProvider.overrideWithValue(_FakeDeviceRepo()),
+          ],
+          child: const MaterialApp(
             home: SettingsScreen(),
           ),
         ),

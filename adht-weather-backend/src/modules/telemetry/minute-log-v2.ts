@@ -64,6 +64,7 @@ export interface DerivedMinuteLogRecord {
   boot_id: string;
   window_sequence: number;
   clock_quality: 'synchronized' | 'unsynchronized';
+  interval_start?: string;
   temp: number;
   humi: number;
   wind_speed: number;
@@ -73,6 +74,8 @@ export interface DerivedMinuteLogRecord {
   rain_coverage_ms: number;
   dht_expected_count: number;
   dht_valid_count: number;
+  temp_count: number;
+  humi_count: number;
   wind_expected_count: number;
   wind_valid_count: number;
   recorded_at: string;
@@ -303,6 +306,7 @@ export function validateAndDeriveMinuteLogV2(
       boot_id: raw.boot_id,
       window_sequence: raw.window_sequence,
       clock_quality: raw.clock_quality,
+      interval_start: raw.clock_quality === 'synchronized' ? raw.interval_start as string : undefined,
       temp: Number(tempAvg.toFixed(2)),
       humi: Number(humiAvg.toFixed(2)),
       wind_speed: Number(windAvg.toFixed(2)),
@@ -312,6 +316,8 @@ export function validateAndDeriveMinuteLogV2(
       rain_coverage_ms: raw.quality.rain_coverage_ms,
       dht_expected_count: raw.quality.dht_expected_count,
       dht_valid_count: raw.quality.dht_valid_count,
+      temp_count: tempRes.value?.count ?? 0,
+      humi_count: humiRes.value?.count ?? 0,
       wind_expected_count: raw.quality.wind_expected_count,
       wind_valid_count: raw.quality.wind_valid_count,
       recorded_at: recordedAtIso,
