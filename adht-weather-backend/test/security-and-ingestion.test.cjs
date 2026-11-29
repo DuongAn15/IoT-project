@@ -100,6 +100,48 @@ test('MqttService deduplicates telemetry and skips broadcast when saveTelemetry 
   await service.handleMessage('adht/weather/adht_weather_01/telemetry', payload2);
   assert.equal(savedCalls, 2);
   assert.equal(broadcastCalls, 1);
+
+  // Retry exact same sample after transient saveTelemetry failure -> must be allowed and committed
+  saveResult = true;
+  await service.handleMessage('adht/weather/adht_weather_01/telemetry', payload2);
+  assert.equal(savedCalls, 3);
+  assert.equal(broadcastCalls, 2);
+  assert.equal(alertCalls, 2);
+
+  // Subsequent duplicate after committed save -> must be ignored
+  await service.handleMessage('adht/weather/adht_weather_01/telemetry', payload2);
+  assert.equal(savedCalls, 3);
+  assert.equal(broadcastCalls, 2);
+});
+
+test('MqttService blocks concurrent in-flight duplicates of the same telemetry sample', async () => {
+  let savedCalls = 0;
+  let releaseSave;
+  const saveGate = new Promise((resolve) => { releaseSave = resolve; });
+  const service = new MqttService(
+    { get: () => undefined },
+    { saveTelemetry: async () => { savedCalls++; await saveGate; return true; } },
+    { broadcastTelemetry: () => {} },
+    { checkAndAlert: async () => {} },
+  );
+  const payload = Buffer.from(JSON.stringify({
+    device_id: 'adht_weather_01',
+    boot_id: 'boot1',
+    sequence: 3,
+    sample_id: 'adht_weather_01:boot1:3',
+    temp: 29.0,
+    humi: 72,
+    rain_rate: 0,
+    rain_total: 0,
+    wind_speed: 2.5,
+  }));
+
+  const p1 = service.handleMessage('adht/weather/adht_weather_01/telemetry', payload);
+  await new Promise((r) => setTimeout(r, 10));
+  const p2 = service.handleMessage('adht/weather/adht_weather_01/telemetry', payload);
+  releaseSave();
+  await Promise.all([p1, p2]);
+  assert.equal(savedCalls, 1);
 });
 
 test('TelemetryService throws NotImplementedException when webhook ingestion is disabled', async () => {

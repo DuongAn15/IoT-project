@@ -6,6 +6,7 @@
 #include "sensors/sensor_manager.h"
 #include "network/wifi_manager.h"
 #include "network/mqtt_manager.h"
+#include "network/dht_fault_tracker.h"
 #include "display/oled_manager.h"
 #include "storage/storage_manager.h"
 
@@ -273,13 +274,24 @@ void taskNetwork(void *pvParameters) {
             ESP.restart();
         }
 
-        // Publish Realtime Telemetry via MQTT every 5s (keep Backend contract unchanged)
+        static DhtFaultTracker dhtFaultTracker;
+        WeatherData currentWeather = sensorMgr.getData();
+        bool dhtFault = !currentWeather.dht_ok;
+        mqttMgr.setSensorHealth(currentWeather.dht_ok, dhtFault);
+        if (dhtFaultTracker.observe(dhtFault)) {
+            mqttMgr.publishDeviceStatus(currentWeather.dht_ok, dhtFault);
+            mqttMgr.publishEvent(
+                dhtFault ? "SENSOR_FAULT" : "SENSOR_RECOVERED",
+                "dht11",
+                dhtFault);
+        }
+
+        // Publish Realtime Telemetry via MQTT every 5s when live lease is active (or gate disabled)
         if (static_cast<uint32_t>(now - lastMqttPub) >= MQTT_PUBLISH_INTERVAL_MS) {
             lastMqttPub = now;
-            if (mqttMgr.isConnected()) {
-                WeatherData weather = sensorMgr.getData();
+            if (mqttMgr.isConnected() && mqttMgr.isLiveLeaseActive()) {
                 NetworkStatus net = wifiMgr.getStatus();
-                mqttMgr.publishTelemetry(weather, net.wifi_rssi);
+                mqttMgr.publishTelemetry(currentWeather, net.wifi_rssi);
             }
         }
 

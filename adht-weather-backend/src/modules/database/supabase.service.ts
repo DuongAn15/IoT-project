@@ -5,6 +5,8 @@ import type { Device } from '../devices/types/device.types';
 import type { OperationRecord, StationConfigSnapshot } from '../devices/device-operations.service';
 import type { DerivedMinuteLogRecord } from '../telemetry/minute-log-v2';
 
+export type LiveLeaseRpcResult = number | { activeCount: number; leaseVersion?: number };
+
 export interface WeatherRecord {
   device_id: string | null;
   temp: number;
@@ -117,13 +119,14 @@ export class SupabaseService {
     const recent = await this.client.from('device_operations').select('*')
       .eq('device_id', deviceId).order('created_at', { ascending: false }).limit(20);
     if (recent.error) throw new ServiceUnavailableException('Unable to load station operations');
+    const availability = await this.getStationAvailability(deviceId);
     const defaults: StationConfigSnapshot = {
       temp_max: 38, temp_min: 10, humi_max: 90, wind_max: 15, rain_max: 30,
       auto_warning: true, buzzer: true,
     };
-    return data ? { ...data, recent_operations: recent.data ?? [] } : {
+    return data ? { ...data, availability, recent_operations: recent.data ?? [] } : {
       device_id: deviceId, desired_version: 0, desired_config: defaults,
-      reported_version: 0, reported_config: null, recent_operations: recent.data ?? [],
+      reported_version: 0, reported_config: null, availability, recent_operations: recent.data ?? [],
     };
   }
 
@@ -151,6 +154,166 @@ export class SupabaseService {
   async applyP06Ack(deviceId: string, ack: Record<string, unknown>): Promise<void> {
     const { error } = await this.client.rpc('apply_device_operation_ack', { p_device: deviceId, p_ack: ack });
     if (error) throw new ServiceUnavailableException('Unable to record device ACK');
+  }
+
+  // P07 availability, live leases, and durable alert delivery dedup.
+  async upsertStationAvailability(args: {
+    deviceId: string;
+    deploymentId?: string;
+    bootId?: string;
+    bootCounter?: number;
+    statusSeq?: number;
+    status: 'online' | 'offline';
+    sensorOk?: boolean;
+    dhtFault?: boolean;
+    observedAt?: string;
+  }): Promise<{ applied: boolean; reason?: string; availability?: { sensor_ok?: boolean; dht_fault?: boolean } }> {
+    const { data, error } = await this.client.rpc('upsert_station_availability', {
+      p_device: args.deviceId,
+      p_deployment: args.deploymentId ?? null,
+      p_boot_id: args.bootId ?? null,
+      p_boot_counter: args.bootCounter ?? null,
+      p_status_seq: args.statusSeq ?? null,
+      p_status: args.status,
+      p_sensor_ok: args.sensorOk ?? null,
+      p_dht_fault: args.dhtFault ?? null,
+      p_observed_at: args.observedAt ?? null,
+    });
+    if (error) {
+      this.logger.warn(`Failed to upsert station availability: ${this.describeError(error)}`);
+      return { applied: false, reason: 'rpc_error' };
+    }
+    return (data as { applied: boolean; reason?: string; availability?: { sensor_ok?: boolean; dht_fault?: boolean } }) ?? { applied: true };
+  }
+
+  async getStationAvailability(deviceId: string): Promise<{
+    status: 'online' | 'offline';
+    boot_id?: string;
+    boot_counter?: number;
+    status_seq?: number;
+    sensor_ok: boolean;
+    dht_fault: boolean;
+    last_seen_at?: string;
+    online_status_observed_at?: string | null;
+  } | null> {
+    const { data, error } = await this.client
+      .from('station_availability')
+      .select('status, boot_id, boot_counter, status_seq, sensor_ok, dht_fault, last_seen_at, online_status_observed_at')
+      .eq('device_id', deviceId)
+      .maybeSingle();
+    if (error) throw new ServiceUnavailableException('Unable to load station availability');
+    if (!data) return null;
+    return data as {
+      status: 'online' | 'offline';
+      boot_id?: string;
+      boot_counter?: number;
+      status_seq?: number;
+      sensor_ok: boolean;
+      dht_fault: boolean;
+      last_seen_at?: string;
+      online_status_observed_at?: string | null;
+    };
+  }
+
+  async countActiveLiveLeases(deviceId: string): Promise<LiveLeaseRpcResult> {
+    const { data, error } = await this.client.rpc('count_active_live_leases', {
+      p_device: deviceId,
+    });
+    if (error) {
+      this.logger.warn(`Failed to count live leases: ${this.describeError(error)}`);
+      throw new Error('Unable to count live leases');
+    }
+    if (typeof data === 'number') return data;
+    if (data && typeof data === 'object' && typeof data.active_count === 'number') {
+      return {
+        activeCount: data.active_count,
+        leaseVersion: typeof data.lease_version === 'number' ? data.lease_version : undefined,
+      };
+    }
+    throw new Error('Invalid live lease count');
+  }
+
+  async releaseAlertDelivery(deviceId: string, alertType: string, claimToken: string): Promise<void> {
+    const { error } = await this.client.rpc('release_alert_delivery', {
+      p_device: deviceId,
+      p_alert_type: alertType,
+      p_claim_token: claimToken,
+    });
+    if (error) {
+      this.logger.warn(`Failed to release alert delivery: ${this.describeError(error)}`);
+    }
+  }
+
+  async acquireLiveLease(deviceId: string, viewerId: string, ttlSec = 45): Promise<LiveLeaseRpcResult> {
+    const { data, error } = await this.client.rpc('acquire_live_lease', {
+      p_device: deviceId,
+      p_viewer: viewerId,
+      p_ttl_sec: ttlSec,
+    });
+    if (error) {
+      this.logger.warn(`Failed to acquire live lease: ${this.describeError(error)}`);
+      throw new Error('Unable to acquire live lease');
+    }
+    if (typeof data === 'number') return data;
+    if (data && typeof data === 'object' && typeof data.active_count === 'number') {
+      return {
+        activeCount: data.active_count,
+        leaseVersion: typeof data.lease_version === 'number' ? data.lease_version : undefined,
+      };
+    }
+    throw new Error('Invalid live lease count');
+  }
+
+  async releaseLiveLease(deviceId: string, viewerId: string): Promise<LiveLeaseRpcResult> {
+    const { data, error } = await this.client.rpc('release_live_lease', {
+      p_device: deviceId,
+      p_viewer: viewerId,
+    });
+    if (error) {
+      this.logger.warn(`Failed to release live lease: ${this.describeError(error)}`);
+      throw new Error('Unable to release live lease');
+    }
+    if (typeof data === 'number') return data;
+    if (data && typeof data === 'object' && typeof data.active_count === 'number') {
+      return {
+        activeCount: data.active_count,
+        leaseVersion: typeof data.lease_version === 'number' ? data.lease_version : undefined,
+      };
+    }
+    throw new Error('Invalid live lease count');
+  }
+
+  async claimAlertDelivery(args: {
+    deviceId: string;
+    alertType: string;
+    active: boolean;
+    cooldownSec?: number;
+    eventId?: string;
+    claimToken?: string;
+  }): Promise<boolean> {
+    const { data, error } = await this.client.rpc('claim_alert_delivery', {
+      p_device: args.deviceId,
+      p_alert_type: args.alertType,
+      p_active: args.active,
+      p_cooldown_sec: args.cooldownSec ?? 300,
+      p_event_id: args.eventId ?? null,
+      p_claim_token: args.claimToken ?? null,
+    });
+    if (error) {
+      this.logger.warn(`Failed to claim alert delivery: ${this.describeError(error)}`);
+      return false;
+    }
+    return Boolean(data);
+  }
+
+  async getStationThresholds(deviceId: string): Promise<Partial<StationConfigSnapshot> | null> {
+    const { data, error } = await this.client
+      .from('station_state')
+      .select('desired_config')
+      .eq('device_id', deviceId)
+      .maybeSingle<{ desired_config: StationConfigSnapshot }>();
+    if (error || !data?.desired_config) return null;
+    return data.desired_config;
   }
 
   async createDevice(device: Device): Promise<Device> {

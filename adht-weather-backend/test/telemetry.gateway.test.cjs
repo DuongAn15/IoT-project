@@ -43,6 +43,10 @@ test('Socket.IO path, broadcasts to all clients, ping ACK and disconnect', { tim
   }
   const first = await connect();
   const second = await connect();
+  await first.send('422["subscribe_station","station1"]');
+  assert.equal(await first.receive(), '432[{"subscribed":"station1"}]');
+  await second.send('423["subscribe_station","station1"]');
+  assert.equal(await second.receive(), '433[{"subscribed":"station1"}]');
   assert.equal(gateway.server.sockets.sockets.size, 2);
   const telemetry = {
     device_id: 'station1', temp: 31.4, humi: 68,

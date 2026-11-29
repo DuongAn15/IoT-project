@@ -23,6 +23,7 @@ dependencies:
 
   # Networking & HTTP
   dio: ^5.7.0
+  socket_io_client: ^3.0.2
 
   # UI, Fonts & Effects
   google_fonts: ^6.2.1

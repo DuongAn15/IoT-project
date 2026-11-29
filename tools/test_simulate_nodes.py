@@ -11,7 +11,7 @@ import simulate_nodes as simulator
 
 class SimulatorConnectionTests(unittest.TestCase):
     def test_explicit_env_and_environment_override(self):
-        with tempfile.TemporaryDirectory(dir="/tmp/opencode") as directory:
+        with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "env"
             path.write_text("MQTT_BROKER_HOST=example.invalid\nMQTT_BROKER_PORT=8883\n")
             with patch.dict(os.environ, {"MQTT_BROKER_PORT": "1883"}, clear=True):
@@ -72,13 +72,17 @@ class SimulatorConnectionTests(unittest.TestCase):
             node = self.make_node(enable_v2=True, deployment_id="dep-test")
             self.assertEqual(node.sys_config["rain_max"], 30.0)
             client.will_set.assert_called_once()
-            self.assertEqual(client.will_set.call_args.args[0], "adht/weather/status")
+            self.assertEqual(client.will_set.call_args.args[0], "adht/weather/adht_weather_02/status")
 
             node._on_connect(client, None, None, 0)
             sub_topics = [c.args[0] for c in client.subscribe.call_args_list]
             self.assertEqual(
                 sub_topics,
-                ["adht/weather/adht_weather_02/command", "adht/weather/adht_weather_02/config"],
+                [
+                    "adht/weather/adht_weather_02/command",
+                    "adht/weather/adht_weather_02/config",
+                    "adht/weather/adht_weather_02/live",
+                ],
             )
 
             node._update_physics()
@@ -261,6 +265,80 @@ class SimulatorConnectionTests(unittest.TestCase):
                 node._update_physics()
             self.assertGreater(node.rain_tip_counter, 0)
             self.assertGreater(node.rain_total, 0.0)
+
+    def test_p07_live_lease_control(self):
+        with patch.object(simulator.mqtt, "Client"):
+            node = self.make_node(deployment_id="dep-test")
+            node.live_lease_gate = True
+            self.assertFalse(node.live_lease_active)
+
+            self._deliver(node, "adht/weather/adht_weather_02/live", {
+                "active": True,
+                "lease_ttl_sec": 45,
+            })
+            self.assertTrue(node.live_lease_active)
+            self.assertGreater(node.live_lease_expires_at, simulator.time.time())
+
+            self._deliver(node, "adht/weather/adht_weather_02/live", {
+                "active": False,
+                "lease_ttl_sec": 0,
+            })
+            self.assertFalse(node.live_lease_active)
+
+            self._deliver(node, "adht/weather/adht_weather_02/live", {
+                "active": True,
+                "lease_ttl_sec": 45,
+                "lease_version": 2,
+            })
+            self.assertTrue(node.live_lease_active)
+            self._deliver(node, "adht/weather/adht_weather_02/live", {
+                "active": False,
+                "lease_ttl_sec": 0,
+                "lease_version": 1,
+            })
+            self.assertTrue(node.live_lease_active)
+
+    def test_p07_reboot_and_stop_publish_per_device_status_schema(self):
+        with patch.object(simulator.mqtt, "Client") as factory:
+            client = factory.return_value
+            client.publish.return_value = Mock(rc=simulator.mqtt.MQTT_ERR_SUCCESS)
+            node = self.make_node(deployment_id="dep-test")
+            node._on_connect(client, None, None, 0)
+            old_boot = node.boot_id
+            old_counter = node.boot_counter
+            client.publish.reset_mock()
+
+            with patch.object(simulator.time, "sleep"):
+                node._handle_command("reboot", "")
+            status_calls = [
+                c for c in client.publish.call_args_list
+                if c.args[0] == "adht/weather/adht_weather_02/status"
+            ]
+            self.assertEqual(len(status_calls), 1)
+            off_payload = json.loads(status_calls[0].args[1])
+            self.assertEqual(off_payload["status"], "offline")
+            self.assertEqual(off_payload["boot_id"], old_boot)
+            self.assertEqual(off_payload["boot_counter"], old_counter)
+            self.assertTrue(client.disconnect.called)
+            self.assertEqual(client.will_set.call_count, 2)
+            new_will = json.loads(client.will_set.call_args.args[1])
+            self.assertEqual(new_will["boot_id"], node.boot_id)
+            self.assertEqual(new_will["boot_counter"], node.boot_counter)
+            client.connect_async.assert_called_with("example.invalid", 8883, keepalive=60)
+
+            node._on_connect(client, None, None, 0)
+            on_payload = json.loads(client.publish.call_args.args[1])
+            self.assertEqual(on_payload["status"], "online")
+            self.assertNotEqual(on_payload["boot_id"], old_boot)
+            self.assertEqual(on_payload["status_seq"], 1)
+
+            client.publish.reset_mock()
+            node.stop()
+            stop_topic, stop_raw = client.publish.call_args.args[0:2]
+            self.assertEqual(stop_topic, "adht/weather/adht_weather_02/status")
+            stop_payload = json.loads(stop_raw)
+            self.assertEqual(stop_payload["status"], "offline")
+            self.assertEqual(stop_payload["device_id"], "adht_weather_02")
 
 
 if __name__ == "__main__":

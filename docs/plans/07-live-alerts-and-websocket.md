@@ -1,6 +1,6 @@
 # P07 — Live, WebSocket và alerts
 
-**Trạng thái:** Planned
+**Trạng thái:** In Progress (`feat/p07-live-alerts-and-websocket`) — xem kế hoạch chi tiết tại [`docs/p07-live-alerts-implementation-plan.md`](../p07-live-alerts-implementation-plan.md)
 **Mục tiêu:** live/current không bị nhầm với history/availability; quyền theo station; cảnh báo chỉ phát theo policy và transition.
 
 ## Phạm vi

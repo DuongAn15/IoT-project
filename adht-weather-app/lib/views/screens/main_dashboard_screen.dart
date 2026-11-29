@@ -22,11 +22,41 @@ import 'intra_day_detail_screen.dart';
 import 'settings_screen.dart';
 
 /// Màn hình chính Dashboard Tổng Quan Thời Tiết
-class MainDashboardScreen extends ConsumerWidget {
+class MainDashboardScreen extends ConsumerStatefulWidget {
   const MainDashboardScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<MainDashboardScreen> createState() => _MainDashboardScreenState();
+}
+
+class _MainDashboardScreenState extends ConsumerState<MainDashboardScreen>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final notifier = ref.read(weatherDashboardProvider.notifier);
+    if (state == AppLifecycleState.resumed) {
+      notifier.setForegroundActive(true);
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      notifier.setForegroundActive(false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final dashboardAsync = ref.watch(weatherDashboardProvider);
     final selectedIntraDayMetric = ref.watch(intraDaySelectedMetricProvider);
     final selectedHistoryMetric = ref.watch(history7dSelectedMetricProvider);
@@ -112,19 +142,51 @@ class MainDashboardScreen extends ConsumerWidget {
                           ),
                           const SizedBox(height: AppDimensions.spaceSm),
 
-                          // Dòng chữ cập nhật thời gian chuyển xuống dưới Hero Card (căn trái, không icon đồng hồ)
+                          // Dòng chữ cập nhật thời gian & trạng thái trạm/cảm biến
                           Padding(
                             padding: const EdgeInsets.only(
                               left: AppDimensions.spaceXs,
                               top: AppDimensions.spaceXs,
                               bottom: AppDimensions.spaceSm,
                             ),
-                            child: Text(
-                              DateTimeFormatter.formatLastUpdated(state.lastUpdated),
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: isDark ? AppColors.textMutedDark : AppColors.textMutedLight,
-                                fontWeight: FontWeight.w500,
-                              ),
+                            child: Wrap(
+                              spacing: AppDimensions.spaceSm,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                Text(
+                                  DateTimeFormatter.formatLastUpdated(state.current.timestamp),
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: isDark ? AppColors.textMutedDark : AppColors.textMutedLight,
+                                    fontWeight: FontWeight.w500,
+                                  ),
+                                ),
+                                if (state.stationOnline != null)
+                                  Text(
+                                    state.stationOnline! ? '• Trạm Online' : '• Trạm Offline',
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: state.stationOnline!
+                                          ? Colors.green.shade600
+                                          : AppColors.error,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                if (state.isStaleData)
+                                  Text(
+                                    '• Dữ liệu cũ',
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: AppColors.warning,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                if (state.dhtFault)
+                                  Text(
+                                    '• Lỗi cảm biến DHT',
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: AppColors.error,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                              ],
                             ),
                           ),
                           const SizedBox(height: AppDimensions.spaceSm),

@@ -3,11 +3,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:weather_monitoring/core/utils/date_time_formatter.dart';
 import 'package:weather_monitoring/core/utils/weather_unit_helper.dart';
+import 'package:weather_monitoring/data/models/device_operation_model.dart';
 import 'package:weather_monitoring/data/models/weather_current_model.dart';
 import 'package:weather_monitoring/data/models/weather_daily_summary.dart';
 import 'package:weather_monitoring/data/models/weather_point.dart';
+import 'package:weather_monitoring/data/network/device_api_service.dart';
+import 'package:weather_monitoring/data/network/dio_client.dart';
 import 'package:weather_monitoring/data/repositories/weather_repository.dart';
 import 'package:weather_monitoring/main.dart';
+import 'package:weather_monitoring/providers/device_settings_provider.dart';
 import 'package:weather_monitoring/providers/weather_dashboard_provider.dart';
 import 'package:weather_monitoring/views/screens/history_7d_screen.dart';
 import 'package:weather_monitoring/views/screens/intra_day_detail_screen.dart';
@@ -15,13 +19,14 @@ import 'package:weather_monitoring/views/screens/intra_day_detail_screen.dart';
 /// Fake repository dùng riêng cho việc cô lập môi trường Widget Tests
 class _TestStubWeatherRepository implements WeatherRepository {
   final bool cutoverDay;
-  _TestStubWeatherRepository({this.cutoverDay = false});
+  final DateTime? currentTimestamp;
+  _TestStubWeatherRepository({this.cutoverDay = false, this.currentTimestamp});
   @override
   Future<WeatherCurrentModel> getCurrentWeather() async {
     return WeatherCurrentModel(
       stationId: 'adht_weather_01',
       stationName: 'Trạm IoT 01 - Trung Tâm',
-      timestamp: DateTime.now(),
+      timestamp: currentTimestamp ?? DateTime.now(),
       temperature: 28.5,
       humidity: 70.0,
       rainfall: 0.0,
@@ -90,6 +95,8 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            liveSocketEnabledProvider.overrideWithValue(false),
+            deviceApiServiceProvider.overrideWithValue(_FakeDeviceApiService()),
             weatherRepositoryProvider.overrideWithValue(
               _TestStubWeatherRepository(),
             ),
@@ -115,6 +122,8 @@ void main() {
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
+              liveSocketEnabledProvider.overrideWithValue(false),
+              deviceApiServiceProvider.overrideWithValue(_FakeDeviceApiService()),
               weatherRepositoryProvider.overrideWithValue(
                 _TestStubWeatherRepository(),
               ),
@@ -139,6 +148,8 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            liveSocketEnabledProvider.overrideWithValue(false),
+            deviceApiServiceProvider.overrideWithValue(_FakeDeviceApiService()),
             weatherRepositoryProvider.overrideWithValue(
               _TestStubWeatherRepository(cutoverDay: true),
             ),
@@ -160,6 +171,8 @@ void main() {
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
+              liveSocketEnabledProvider.overrideWithValue(false),
+              deviceApiServiceProvider.overrideWithValue(_FakeDeviceApiService()),
               weatherRepositoryProvider.overrideWithValue(
                 _TestStubWeatherRepository(),
               ),
@@ -223,5 +236,118 @@ void main() {
       expect(humCfg.maxY, 100.0);
       expect(humCfg.interval, 25.0);
     });
+
+    testWidgets(
+      'P07 live telemetry & status only update active station and render fault badge',
+      (WidgetTester tester) async {
+        final container = ProviderContainer(
+          overrides: [
+            liveSocketEnabledProvider.overrideWithValue(false),
+            deviceApiServiceProvider.overrideWithValue(_FakeDeviceApiService()),
+            weatherRepositoryProvider.overrideWithValue(
+              _TestStubWeatherRepository(),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: const WeatherMonitoringApp(),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        final notifier = container.read(weatherDashboardProvider.notifier);
+
+        // Cross-station telemetry must be ignored
+        notifier.applyLiveTelemetry({
+          'device_id': 'adht_weather_02',
+          'temp': 44.4,
+          'humi': 10.0,
+          'rain_rate': 99.0,
+          'wind_speed': 20.0,
+        });
+        await tester.pump();
+        expect(find.text('44.4'), findsNothing);
+
+        // Active station telemetry & status fault update UI
+        notifier.applyLiveTelemetry({
+          'device_id': 'adht_weather_01',
+          'temp': 33.2,
+          'humi': 65.0,
+          'rain_rate': 0.0,
+          'wind_speed': 3.5,
+        });
+        notifier.applyLiveStatus({
+          'device_id': 'adht_weather_01',
+          'status': 'online',
+          'sensor_ok': false,
+          'dht_fault': true,
+        });
+        await tester.pump();
+
+        expect(find.text('33.2'), findsOneWidget);
+        expect(find.textContaining('Trạm Online'), findsOneWidget);
+        expect(find.textContaining('Lỗi cảm biến DHT'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'P07 initial load shows Trạm Offline and Dữ liệu cũ when REST returns old data and availability is offline',
+      (WidgetTester tester) async {
+        final fakeDeviceApi = _FakeDeviceApiService(
+          StationStateSnapshot.fromJson({
+            'device_id': 'adht_weather_01',
+            'desired_version': 1,
+            'reported_version': 1,
+            'availability': {
+              'status': 'offline',
+              'sensor_ok': true,
+              'dht_fault': false,
+            },
+          }),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              liveSocketEnabledProvider.overrideWithValue(false),
+              deviceApiServiceProvider.overrideWithValue(fakeDeviceApi),
+              weatherRepositoryProvider.overrideWithValue(
+                _TestStubWeatherRepository(
+                  currentTimestamp: DateTime.now().subtract(
+                    const Duration(minutes: 15),
+                  ),
+                ),
+              ),
+            ],
+            child: const WeatherMonitoringApp(),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.textContaining('Trạm Offline'), findsOneWidget);
+        expect(find.textContaining('Dữ liệu cũ'), findsOneWidget);
+        expect(find.textContaining('Trạm Online'), findsNothing);
+      },
+    );
   });
+}
+
+class _FakeDeviceApiService extends DeviceApiService {
+  final StationStateSnapshot? snapshot;
+  _FakeDeviceApiService([this.snapshot]) : super(DioClient());
+
+  @override
+  Future<StationStateSnapshot> fetchStationState(String deviceId) async =>
+      snapshot ??
+      StationStateSnapshot.fromJson({
+        'device_id': deviceId,
+        'desired_version': 0,
+        'reported_version': 0,
+      });
 }
