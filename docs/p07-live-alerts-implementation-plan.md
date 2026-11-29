@@ -111,7 +111,7 @@ Tách biệt hoàn toàn với `.../telemetry/log` (P04 history) và `.../ack` (
   - `deployment_id text`, `boot_id text`, `status_seq integer NOT NULL DEFAULT 0`
   - `status text NOT NULL DEFAULT 'offline' CHECK (status IN ('online','offline'))`
   - `sensor_ok boolean NOT NULL DEFAULT true`, `dht_fault boolean NOT NULL DEFAULT false`
-  - `last_seen_at timestamptz`, `latest_observed_at timestamptz`, `latest_telemetry jsonb`
+  - `last_seen_at timestamptz`, `online_status_observed_at timestamptz` (mốc online do firmware cung cấp, tách khỏi thời điểm LWT đến broker), `latest_observed_at timestamptz`, `latest_telemetry jsonb`
   - `updated_at timestamptz NOT NULL DEFAULT now()`
 - **`public.live_leases`**:
   - `device_id text NOT NULL REFERENCES public.devices(device_id) ON DELETE RESTRICT`

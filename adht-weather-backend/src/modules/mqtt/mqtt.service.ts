@@ -53,6 +53,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
   private readonly pendingOtherBootTelemetryByDevice = new Map<string, {
     bootId: string;
     telemetry: CreateTelemetryDto;
+    observedMs: number;
     sensorOk: boolean;
     dhtFault: boolean;
   }>();
@@ -63,6 +64,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     bootCounter?: number;
     statusSeq: number;
     lastSeenMs: number;
+    statusObservedMs?: number;
     status: 'online' | 'offline';
     sensorOk?: boolean;
     dhtFault?: boolean;
@@ -443,12 +445,18 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       const prevSeq = this.latestTelemetrySeqByDevice.get(telemetry.device_id);
       const isStaleSameBootSeq = Boolean(bootId && hasSeq && prevSeq && prevSeq.bootId === bootId && telemetry.sequence! <= prevSeq.sequence);
 
-      const availability = this.availabilityByDevice.get(telemetry.device_id);
+      const availability = await this.ensureAvailabilityLoaded(telemetry.device_id);
       const isOtherBootTelemetry = Boolean(
         availability?.bootId && bootId && availability.bootId !== bootId,
       );
       const isOfflineBootTelemetry = availability?.status === 'offline' &&
         (!availability.bootId || !bootId || availability.bootId === bootId);
+      // Firmware timestamps have one-second precision. A sample from an earlier second than
+      // the accepted online status is backlog, even when it is less than 120 seconds old.
+      const isBeforeOnlineStatus = isWallClockTimestamp && availability?.status === 'online' &&
+        availability.statusObservedMs !== undefined &&
+        (!availability.bootId || !bootId || availability.bootId === bootId) &&
+        Math.floor(observedMs / 1000) < Math.floor(availability.statusObservedMs / 1000);
 
       const isCurrentTelemetry =
         !isInvalidTimestamp &&
@@ -457,11 +465,12 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
         !isStaleSameBootSeq &&
         !isOtherBootTelemetry &&
         !isOfflineBootTelemetry &&
+        !isBeforeOnlineStatus &&
         observedMs >= prevObservedMs;
       const isHistoricalTelemetry =
         isWallClockTimestamp &&
         !isTooFarInFuture &&
-        (isTooOld || isStaleSameBootSeq || isOtherBootTelemetry || isOfflineBootTelemetry || observedMs < prevObservedMs);
+        (isTooOld || isStaleSameBootSeq || isOtherBootTelemetry || isOfflineBootTelemetry || isBeforeOnlineStatus || observedMs < prevObservedMs);
 
       const v2CutoverEnabled = this.config?.get?.<boolean>('auth.v2CutoverEnabled') ?? false;
       const alreadyPersisted = Boolean(dedupKey && this.persistedSamples.has(dedupKey));
@@ -490,19 +499,52 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
         this.telemetryGateway.broadcastTelemetry(telemetry);
         await this.notificationsService.checkAndAlert(telemetry, { sensorOk, dhtFault });
       } else if (isOtherBootTelemetry && bootId && !isInvalidTimestamp && !isTooOld && !isTooFarInFuture) {
-        // Telemetry for a new boot may arrive before its online status; hold it until status confirms the boot.
-        this.pendingOtherBootTelemetryByDevice.set(telemetry.device_id, {
-          bootId,
-          telemetry,
-          sensorOk,
-          dhtFault,
-        });
+        // Telemetry for a new boot may arrive before its online status; hold the newest sample by sequence/observedMs.
+        const existing = this.pendingOtherBootTelemetryByDevice.get(telemetry.device_id);
+        const shouldReplace =
+          !existing ||
+          (existing.bootId === bootId
+            ? (hasSeq && typeof existing.telemetry.sequence === 'number'
+                ? telemetry.sequence! > existing.telemetry.sequence
+                : observedMs >= existing.observedMs)
+            : observedMs >= existing.observedMs);
+        if (shouldReplace) {
+          this.pendingOtherBootTelemetryByDevice.set(telemetry.device_id, {
+            bootId,
+            telemetry,
+            observedMs,
+            sensorOk,
+            dhtFault,
+          });
+        }
       }
     } finally {
       if (dedupKey) {
         this.inFlightSamples.delete(dedupKey);
       }
     }
+  }
+
+  private async ensureAvailabilityLoaded(deviceId: string) {
+    const cached = this.availabilityByDevice.get(deviceId);
+    if (cached) return cached;
+    if (typeof this.supabaseService?.getStationAvailability !== 'function') return undefined;
+    const row = await this.supabaseService.getStationAvailability(deviceId);
+    if (!row) return undefined;
+    const lastSeenMs = row.last_seen_at ? (Date.parse(row.last_seen_at) || 0) : 0;
+    const hydrated = {
+      bootId: typeof row.boot_id === 'string' && row.boot_id.trim() ? row.boot_id.trim() : undefined,
+      bootCounter: typeof row.boot_counter === 'number' ? row.boot_counter : undefined,
+      statusSeq: typeof row.status_seq === 'number' ? row.status_seq : 0,
+      lastSeenMs,
+      statusObservedMs: row.status === 'online' && row.online_status_observed_at
+        ? (Date.parse(row.online_status_observed_at) || undefined) : undefined,
+      status: row.status,
+      sensorOk: row.sensor_ok,
+      dhtFault: row.dht_fault,
+    };
+    this.availabilityByDevice.set(deviceId, hydrated);
+    return hydrated;
   }
 
   private async processDeviceStatus(
@@ -531,7 +573,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     const hasObservedAt = typeof data.observed_at === 'string' && data.observed_at.trim().length > 0;
     const observedAt = hasObservedAt ? (data.observed_at as string) : undefined;
     const observedMs = observedAt ? (Date.parse(observedAt) || Date.now()) : Date.now();
-    const prev = this.availabilityByDevice.get(deviceId);
+    const prev = await this.ensureAvailabilityLoaded(deviceId);
     if (prev) {
       if (prev.bootCounter !== undefined && bootCounter !== undefined && bootCounter < prev.bootCounter) return;
       if (hasStatusSeq && prev.bootId && bootId && prev.bootId === bootId && statusSeq! < prev.statusSeq) return;
@@ -578,11 +620,17 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
+    const parsedObservedMs = observedAt ? Date.parse(observedAt) : NaN;
+    const sameBoot = !prev?.bootId || !bootId || prev.bootId === bootId;
+    const statusObservedMs = Number.isFinite(parsedObservedMs)
+      ? (sameBoot ? Math.max(prev?.statusObservedMs ?? 0, parsedObservedMs) : parsedObservedMs)
+      : (sameBoot ? prev?.statusObservedMs : undefined);
     this.availabilityByDevice.set(deviceId, {
       bootId: bootId ?? prev?.bootId,
       bootCounter: bootCounter ?? prev?.bootCounter,
       statusSeq: statusSeq ?? prev?.statusSeq ?? 0,
       lastSeenMs: Math.max(prev?.lastSeenMs ?? 0, observedMs),
+      statusObservedMs,
       status,
       sensorOk: effectiveSensorOk,
       dhtFault: effectiveDhtFault,

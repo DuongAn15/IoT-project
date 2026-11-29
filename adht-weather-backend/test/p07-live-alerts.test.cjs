@@ -328,7 +328,7 @@ test('MqttService guards stale status/telemetry and routes sensor fault events',
   assert.equal(statusBroadcasts[4].data.dht_fault, false);
 
   // Out-of-order older telemetry does not overwrite newer WS current AND does not trigger alert
-  const currentSec = Math.floor(Date.now() / 1000);
+  const currentSec = Math.floor((baseMs + 3000) / 1000);
   await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', Buffer.from(JSON.stringify({
     device_id: 'adht_weather_01',
     temp: 26, humi: 70, rain_rate: 0, rain_total: 0, wind_speed: 2,
@@ -935,6 +935,9 @@ test('SupabaseService & MqttService do not update RAM or broadcast WS when avail
   let rpcResponse = { data: null, error: { message: 'connection refused' } };
   const fakeClient = {
     rpc: async () => rpcResponse,
+    from() {
+      return { select() { return { eq() { return { maybeSingle: async () => ({ data: null, error: null }) }; } }; } };
+    },
   };
   const supaSvc = Object.create(SupabaseService.prototype);
   supaSvc.client = fakeClient;
@@ -1009,47 +1012,306 @@ test('MqttService rejects invalid epoch timestamps instead of alerting', async (
   assert.equal(alerts.length, 0);
 });
 
-test('MqttService delivers live and alert when telemetry for a new boot arrives before its online status', async () => {
+test('MqttService promotes newest pending boot telemetry regardless of arrival order (new:2 -> new:1 and new:1 -> new:2)', async () => {
+  for (const order of [['new:2', 'new:1'], ['new:1', 'new:2']]) {
+    const saved = [];
+    const broadcasts = [];
+    const alerts = [];
+    const mqtt = new MqttService(
+      { get() { return undefined; } },
+      {
+        async upsertStationAvailability() { return { applied: true }; },
+        async saveTelemetry(t) { saved.push(t); return true; },
+      },
+      { broadcastStatus() {}, broadcastTelemetry(t) { broadcasts.push(t); } },
+      { async checkAndAlert(t) { alerts.push(t); } },
+    );
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    await mqtt.handleMessage('adht/weather/adht_weather_01/status', Buffer.from(JSON.stringify({
+      device_id: 'adht_weather_01', boot_id: 'old', boot_counter: 1, status_seq: 1, status: 'online',
+    })));
+
+    const samples = {
+      'new:1': Buffer.from(JSON.stringify({
+        device_id: 'adht_weather_01', boot_id: 'new', sequence: 1, sample_id: 'adht_weather_01:new:1',
+        timestamp: nowSec - 5, temp: 29, humi: 70, wind_speed: 2, rain_rate: 0, rain_total: 0,
+      })),
+      'new:2': Buffer.from(JSON.stringify({
+        device_id: 'adht_weather_01', boot_id: 'new', sequence: 2, sample_id: 'adht_weather_01:new:2',
+        timestamp: nowSec, temp: 42, humi: 70, wind_speed: 2, rain_rate: 0, rain_total: 0,
+      })),
+    };
+
+    for (const key of order) {
+      await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', samples[key]);
+    }
+    assert.equal(saved.length, 2);
+    assert.equal(broadcasts.length, 0);
+    assert.equal(alerts.length, 0);
+
+    await mqtt.handleMessage('adht/weather/adht_weather_01/status', Buffer.from(JSON.stringify({
+      device_id: 'adht_weather_01', boot_id: 'new', boot_counter: 2, status_seq: 1, status: 'online',
+    })));
+    assert.equal(saved.length, 2);
+    assert.equal(broadcasts.length, 1);
+    assert.equal(broadcasts[0].sequence, 2);
+    assert.equal(broadcasts[0].temp, 42);
+    assert.equal(alerts.length, 1);
+    assert.equal(alerts[0].temp, 42);
+  }
+});
+
+test('Cold-started MqttService checks DB availability before allowing old-boot telemetry into live or alerts', async () => {
   const saved = [];
   const broadcasts = [];
   const alerts = [];
+  const statusBroadcasts = [];
+  const dbAvailability = {
+    status: 'online',
+    boot_id: 'new',
+    boot_counter: 2,
+    status_seq: 1,
+    sensor_ok: true,
+    dht_fault: false,
+    last_seen_at: new Date().toISOString(),
+  };
+
   const mqtt = new MqttService(
     { get() { return undefined; } },
     {
-      async upsertStationAvailability() { return { applied: true }; },
+      async getStationAvailability(deviceId) {
+        return deviceId === 'adht_weather_01' ? dbAvailability : null;
+      },
+      async upsertStationAvailability(args) {
+        if (args.bootCounter !== undefined && args.bootCounter < dbAvailability.boot_counter) {
+          return { applied: false, reason: 'stale_boot_counter' };
+        }
+        return { applied: true };
+      },
       async saveTelemetry(t) { saved.push(t); return true; },
     },
-    { broadcastStatus() {}, broadcastTelemetry(t) { broadcasts.push(t); } },
+    {
+      broadcastStatus(data) { statusBroadcasts.push(data); },
+      broadcastTelemetry(t) { broadcasts.push(t); },
+    },
     { async checkAndAlert(t) { alerts.push(t); } },
   );
 
   const nowSec = Math.floor(Date.now() / 1000);
-  // 1. Old boot is currently online
-  await mqtt.handleMessage('adht/weather/adht_weather_01/status', Buffer.from(JSON.stringify({
-    device_id: 'adht_weather_01', boot_id: 'old', boot_counter: 1, status_seq: 1, status: 'online',
+  // 1. Fresh backend receives telemetry from old boot before any MQTT status arrives
+  await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', Buffer.from(JSON.stringify({
+    device_id: 'adht_weather_01', boot_id: 'old', sequence: 9, sample_id: 'adht_weather_01:old:9',
+    timestamp: nowSec, temp: 45, humi: 70, wind_speed: 2, rain_rate: 0, rain_total: 0,
   })));
-
-  // 2. Telemetry new:1 arrives before status new
-  const newTelemetryPayload = Buffer.from(JSON.stringify({
-    device_id: 'adht_weather_01', boot_id: 'new', sequence: 1, sample_id: 'adht_weather_01:new:1',
-    timestamp: nowSec, temp: 42, humi: 70, wind_speed: 2, rain_rate: 0, rain_total: 0,
-  }));
-  await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', newTelemetryPayload);
-  assert.equal(saved.length, 1);
   assert.equal(broadcasts.length, 0);
   assert.equal(alerts.length, 0);
 
-  // 3. Status new arrives -> promotes pending telemetry to live & alerts without duplicating DB save
+  // 2. Old boot status arriving later is rejected by boot_counter
   await mqtt.handleMessage('adht/weather/adht_weather_01/status', Buffer.from(JSON.stringify({
-    device_id: 'adht_weather_01', boot_id: 'new', boot_counter: 2, status_seq: 1, status: 'online',
+    device_id: 'adht_weather_01', boot_id: 'old', boot_counter: 1, status_seq: 5, status: 'online',
   })));
-  assert.equal(saved.length, 1);
-  assert.equal(broadcasts.length, 1);
-  assert.equal(alerts.length, 1);
+  assert.equal(statusBroadcasts.length, 0);
 
-  // 4. Retrying telemetry new:1 after status new does not duplicate DB save, live broadcast, or alert
-  await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', newTelemetryPayload);
-  assert.equal(saved.length, 1);
+  // 3. Telemetry from current DB boot=new flows to live & alerts
+  await mqtt.handleMessage('adht/weather/adht_weather_01/telemetry', Buffer.from(JSON.stringify({
+    device_id: 'adht_weather_01', boot_id: 'new', sequence: 1, sample_id: 'adht_weather_01:new:1',
+    timestamp: nowSec, temp: 41, humi: 70, wind_speed: 2, rain_rate: 0, rain_total: 0,
+  })));
   assert.equal(broadcasts.length, 1);
+  assert.equal(broadcasts[0].boot_id, 'new');
   assert.equal(alerts.length, 1);
+});
+
+
+test('P07 availability read failure is distinct from a missing row', async () => {
+  const { SupabaseService } = require('../dist/modules/database/supabase.service');
+  const db = Object.create(SupabaseService.prototype);
+  let response = { data: null, error: { message: 'temporary database failure' } };
+  db.client = {
+    from(table) {
+      assert.equal(table, 'station_availability');
+      return { select() { return { eq() { return { maybeSingle: async () => response }; } }; } };
+    },
+  };
+
+  await assert.rejects(
+    db.getStationAvailability('station'),
+    (error) => error.getStatus?.() === 503,
+  );
+  response = { data: null, error: null };
+  assert.equal(await db.getStationAvailability('station'), null);
+});
+
+test('P07 suppresses telemetry during availability read failure and permits retry after recovery', async () => {
+  let dbAvailable = false;
+  let saved = 0;
+  const live = [];
+  const alerts = [];
+  const mqtt = new MqttService(
+    { get() { return undefined; } },
+    {
+      async getStationAvailability() {
+        if (!dbAvailable) throw new Error('temporary database failure');
+        return {
+          status: 'online', boot_id: 'new', boot_counter: 2, status_seq: 1,
+          sensor_ok: true, dht_fault: false, last_seen_at: new Date().toISOString(),
+        };
+      },
+      async saveTelemetry() { saved++; return true; },
+    },
+    { broadcastTelemetry(t) { live.push(t); } },
+    { async checkAndAlert(t) { alerts.push(t); } },
+  );
+  const send = (boot, seq) => mqtt.handleMessage(
+    'adht/weather/station/telemetry',
+    Buffer.from(JSON.stringify({
+      device_id: 'station', boot_id: boot, sequence: seq, sample_id: `station:${boot}:${seq}`,
+      timestamp: Math.floor(Date.now() / 1000), temp: 45, humi: 60,
+      wind_speed: 1, rain_rate: 0, rain_total: 0,
+    })),
+  );
+
+  await assert.rejects(send('old', 1), /temporary database failure/);
+  assert.equal(saved, 0);
+  assert.equal(live.length, 0);
+  assert.equal(alerts.length, 0);
+
+  dbAvailable = true;
+  await send('old', 1);
+  assert.equal(live.length, 0);
+  assert.equal(alerts.length, 0);
+  await send('new', 1);
+  assert.equal(live.length, 1);
+  assert.equal(alerts.length, 1);
+});
+
+test('P07 suppresses fault event during availability read failure and rejects stale boot on retry', async () => {
+  let dbAvailable = false;
+  let currentFault = false;
+  const sent = [];
+  const events = [];
+  const db = {
+    async getStationAvailability() {
+      if (!dbAvailable) throw new Error('temporary database failure');
+      return {
+        status: 'online', boot_id: 'new', sensor_ok: !currentFault, dht_fault: currentFault,
+      };
+    },
+  };
+  const notifications = Object.create(NotificationsService.prototype);
+  notifications.supabaseService = db;
+  notifications.sendAlert = async (deviceId, alert) => sent.push({ deviceId, type: alert.type });
+  const mqtt = new MqttService(
+    { get() { return undefined; } }, db,
+    { broadcastEvent(id, event) { events.push({ id, event }); } }, notifications,
+  );
+  const send = (boot) => mqtt.handleMessage(
+    'adht/weather/station/events',
+    Buffer.from(JSON.stringify({
+      device_id: 'station', boot_id: boot, event_id: `station:${boot}:1`,
+      type: 'SENSOR_FAULT', active: true,
+    })),
+  );
+
+  await assert.rejects(send('old'), /temporary database failure/);
+  assert.equal(sent.length, 0);
+  assert.equal(events.length, 0);
+
+  dbAvailable = true;
+  await send('old');
+  assert.equal(sent.length, 0);
+  currentFault = true;
+  await send('new');
+  assert.deepEqual(sent, [{ deviceId: 'station', type: 'SENSOR_FAULT' }]);
+});
+
+
+test('P07 keeps pre-status same-boot telemetry historical after reconnect', async () => {
+  for (const currentFault of [false, true]) {
+    const saved = [];
+    const live = [];
+    const checked = [];
+    const mqtt = new MqttService(
+      { get() { return undefined; } },
+      {
+        async getStationAvailability() { return null; },
+        async upsertStationAvailability() { return { applied: true }; },
+        async saveTelemetry(t) { saved.push(t); return true; },
+      },
+      { broadcastStatus() {}, broadcastTelemetry(t) { live.push(t); } },
+      { async checkAndAlert(t, options) { checked.push({ t, options }); } },
+    );
+    const nowSec = Math.floor(Date.now() / 1000);
+    const send = (kind, data) => mqtt.handleMessage(
+      `adht/weather/station/${kind}`,
+      Buffer.from(JSON.stringify({ device_id: 'station', ...data })),
+    );
+
+    await send('status', {
+      boot_id: 'boot-1', boot_counter: 1, status_seq: 2, status: 'online',
+      sensor_ok: !currentFault, dht_fault: currentFault,
+      observed_at: new Date(nowSec * 1000 + 500).toISOString(),
+    });
+    // A failed firmware publish can enter backlog and arrive after the reconnect status.
+    await send('telemetry', {
+      boot_id: 'boot-1', sequence: 1, sample_id: 'station:boot-1:1',
+      timestamp: nowSec - 15, temp: 30, humi: 60, wind_speed: 1, rain_rate: 0,
+      rain_total: 0, dht_ok: currentFault, dht_fault: !currentFault,
+    });
+    assert.equal(saved.length, 1);
+    assert.equal(saved[0].recorded_at, new Date((nowSec - 15) * 1000).toISOString());
+    assert.equal(live.length, 0);
+    assert.equal(checked.length, 0);
+
+    // Firmware timestamps only have second precision; a current sample in the same second is valid.
+    await send('telemetry', {
+      boot_id: 'boot-1', sequence: 2, sample_id: 'station:boot-1:2',
+      timestamp: nowSec, temp: 31, humi: 61, wind_speed: 1, rain_rate: 0,
+      rain_total: 0, dht_ok: !currentFault, dht_fault: currentFault,
+    });
+    assert.equal(saved.length, 2);
+    assert.equal(live.length, 1);
+    assert.equal(live[0].sequence, 2);
+    assert.equal(checked.length, 1);
+    assert.equal(checked[0].options.dhtFault, currentFault);
+  }
+});
+
+test('P07 uses persisted online status time after backend restart without mistaking later LWT arrival for status time', async () => {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const onlineSec = nowSec - 20;
+  const live = [];
+  const checked = [];
+  const mqtt = new MqttService(
+    { get(key) { return key === 'auth.v2CutoverEnabled' ? true : undefined; } },
+    {
+      async getStationAvailability() {
+        return {
+          status: 'online', boot_id: 'boot-1', boot_counter: 1, status_seq: 2,
+          sensor_ok: true, dht_fault: false,
+          last_seen_at: new Date((onlineSec + 10) * 1000).toISOString(),
+          online_status_observed_at: new Date(onlineSec * 1000).toISOString(),
+        };
+      },
+    },
+    { broadcastTelemetry(t) { live.push(t); } },
+    { async checkAndAlert(t) { checked.push(t); } },
+  );
+  const send = (sequence, timestamp, dhtFault) => mqtt.handleMessage(
+    'adht/weather/station/telemetry',
+    Buffer.from(JSON.stringify({
+      device_id: 'station', boot_id: 'boot-1', sequence,
+      sample_id: `station:boot-1:${sequence}`, timestamp,
+      temp: 30, humi: 60, wind_speed: 1, rain_rate: 0, rain_total: 0,
+      dht_ok: !dhtFault, dht_fault: dhtFault,
+    })),
+  );
+  await send(1, onlineSec - 15, true);
+  assert.equal(live.length, 0);
+  assert.equal(checked.length, 0);
+  // This sample is after online status but before the later LWT arrival recorded in last_seen_at.
+  await send(2, onlineSec + 5, false);
+  assert.equal(live.length, 1);
+  assert.equal(checked.length, 1);
 });

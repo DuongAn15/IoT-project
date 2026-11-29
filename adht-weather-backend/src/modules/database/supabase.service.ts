@@ -189,22 +189,29 @@ export class SupabaseService {
   async getStationAvailability(deviceId: string): Promise<{
     status: 'online' | 'offline';
     boot_id?: string;
+    boot_counter?: number;
+    status_seq?: number;
     sensor_ok: boolean;
     dht_fault: boolean;
     last_seen_at?: string;
+    online_status_observed_at?: string | null;
   } | null> {
     const { data, error } = await this.client
       .from('station_availability')
-      .select('status, boot_id, sensor_ok, dht_fault, last_seen_at')
+      .select('status, boot_id, boot_counter, status_seq, sensor_ok, dht_fault, last_seen_at, online_status_observed_at')
       .eq('device_id', deviceId)
       .maybeSingle();
-    if (error || !data) return null;
+    if (error) throw new ServiceUnavailableException('Unable to load station availability');
+    if (!data) return null;
     return data as {
       status: 'online' | 'offline';
       boot_id?: string;
+      boot_counter?: number;
+      status_seq?: number;
       sensor_ok: boolean;
       dht_fault: boolean;
       last_seen_at?: string;
+      online_status_observed_at?: string | null;
     };
   }
 

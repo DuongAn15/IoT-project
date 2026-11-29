@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS public.station_availability (
   sensor_ok boolean NOT NULL DEFAULT true,
   dht_fault boolean NOT NULL DEFAULT false,
   last_seen_at timestamptz,
+  online_status_observed_at timestamptz,
   latest_observed_at timestamptz,
   latest_telemetry jsonb,
   updated_at timestamptz NOT NULL DEFAULT now()
@@ -26,6 +27,7 @@ CREATE TABLE IF NOT EXISTS public.live_leases (
 CREATE INDEX IF NOT EXISTS live_leases_expires_idx ON public.live_leases(expires_at);
 CREATE SEQUENCE IF NOT EXISTS public.live_lease_version_seq AS bigint;
 ALTER TABLE public.station_availability ADD COLUMN IF NOT EXISTS boot_counter bigint;
+ALTER TABLE public.station_availability ADD COLUMN IF NOT EXISTS online_status_observed_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS public.alert_deliveries (
   device_id text NOT NULL REFERENCES public.devices(device_id) ON DELETE RESTRICT,
@@ -103,7 +105,8 @@ BEGIN
   END IF;
 
   INSERT INTO public.station_availability (
-    device_id, deployment_id, boot_id, boot_counter, status_seq, status, sensor_ok, dht_fault, last_seen_at, updated_at
+    device_id, deployment_id, boot_id, boot_counter, status_seq, status, sensor_ok, dht_fault,
+    last_seen_at, online_status_observed_at, updated_at
   )
   VALUES (
     p_device, p_deployment, p_boot_id, nullif(p_boot_counter, 0),
@@ -115,7 +118,8 @@ BEGIN
       0
     ),
     p_status,
-    coalesce(p_sensor_ok, true), coalesce(p_dht_fault, false), effective_observed_at, now()
+    coalesce(p_sensor_ok, true), coalesce(p_dht_fault, false), effective_observed_at,
+    CASE WHEN p_status = 'online' THEN p_observed_at ELSE NULL END, now()
   )
   ON CONFLICT (device_id) DO UPDATE SET
     deployment_id = coalesce(EXCLUDED.deployment_id, public.station_availability.deployment_id),
@@ -130,6 +134,13 @@ BEGIN
     sensor_ok = coalesce(p_sensor_ok, public.station_availability.sensor_ok),
     dht_fault = coalesce(p_dht_fault, public.station_availability.dht_fault),
     last_seen_at = greatest(coalesce(public.station_availability.last_seen_at, EXCLUDED.last_seen_at), EXCLUDED.last_seen_at),
+    online_status_observed_at = CASE
+      WHEN public.station_availability.boot_id IS DISTINCT FROM EXCLUDED.boot_id
+        THEN EXCLUDED.online_status_observed_at
+      WHEN p_status = 'online' AND p_observed_at IS NOT NULL
+        THEN greatest(coalesce(public.station_availability.online_status_observed_at, p_observed_at), p_observed_at)
+      ELSE public.station_availability.online_status_observed_at
+    END,
     updated_at = now()
   RETURNING * INTO result_row;
 
