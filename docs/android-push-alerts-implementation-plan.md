@@ -1,0 +1,76 @@
+# Kế hoạch cảnh báo đẩy trên app Android
+
+**Trạng thái:** Đề xuất, chưa triển khai mã FCM trong app. Khảo sát ngày 29/11/2026.  
+**Phạm vi:** Android của `adht-weather-app`; giữ backend một instance và topic FCM chung hiện có. iOS/Web, lịch sử cảnh báo bền vững và phân quyền theo người dùng nằm ngoài đợt này.
+
+## 1. Cơ sở khảo sát
+
+- Backend dùng Firebase project `adth-weather-firebase`, gửi `notification` (title/body) tới topic `adht_weather_alerts`. Cảnh báo thật có thêm các chuỗi `device_id`, `alert_type`, `value`, `threshold`; thông báo thử có thể không có `data`. Lệnh gửi FCM thành công chỉ xác nhận Firebase nhận lệnh, không chứng minh điện thoại đã nhận.
+- Truy vấn chỉ đọc Firebase project cho thấy **chưa có Android app nào được đăng ký**. App hiện dùng `applicationId = com.example.weather_monitoring` trong `android/app/build.gradle.kts`. Chưa có `google-services.json`/`firebase_options.dart`, `firebase_core`/`firebase_messaging`, logic xin quyền, đăng ký topic hoặc UI hiển thị thông báo.
+- Backend đã có `POST /api/notifications/register-token` để server gọi `subscribeToTopic`, nhưng app không sử dụng. Cấu hình `API_AUTH_TOKEN` của backend không cần cho phương án đăng ký topic trực tiếp từ app. Không đưa service account/khóa riêng backend vào APK.
+- `Auto Alert` trong Settings sửa `auto_warning` của **trạm**, không phải lựa chọn nhận thông báo của **điện thoại**. Hai điều khiển phải có nhãn và trạng thái riêng.
+- Toolchain hiện tại: Flutter 3.50.1, Gradle 9.5.0, Android Gradle Plugin 9.3.1, Kotlin Gradle Plugin 2.4.20; APK debug đã build và 50 test Flutter qua. Có emulator Android nhưng chưa chạy; chưa có thiết bị Android kết nối. Các thay đổi Gradle đang ở working tree, chưa commit.
+
+## 2. Phương án chọn và hợp đồng
+
+**Chọn đăng ký topic từ app** bằng `FirebaseMessaging.instance.subscribeToTopic('adht_weather_alerts')`. Với một topic chung và chưa có tài khoản người dùng, phương án này ít bước hơn gửi token tới backend và không phải phụ thuộc API auth để nhận FCM. Gọi lại lúc khởi động sau khi người dùng đã đồng ý nhận cảnh báo, và khi token/installation ID thay đổi; `unsubscribeFromTopic` khi người dùng tắt. Giữ endpoint `register-token` để tương thích, chưa dùng trong luồng Android này. Nếu sau này cần cảnh báo theo tài khoản hoặc từng trạm thì thiết kế audience/ủy quyền riêng; topic chung hiện nay phát cho mọi thiết bị đã đăng ký, bất kể trạm đang chọn trong app.
+
+Payload app chấp nhận:
+
+| Trường | Xử lý |
+| --- | --- |
+| `notification.title`, `notification.body` | Nội dung hiển thị; dùng chuỗi dự phòng an toàn khi thiếu. |
+| `data.device_id` | Nếu có và thuộc catalogue trạm được phép xem, dùng để mở đúng trạm; nếu thiếu/không hợp lệ, mở Dashboard hiện tại. |
+| `data.alert_type` | Chỉ dùng chọn biểu tượng/màu hoặc nội dung giải thích; giá trị lạ dùng kiểu cảnh báo chung. |
+| `data.value`, `data.threshold` | Chỉ là dữ liệu phụ; không dùng để điều khiển thiết bị hoặc tự kết luận cảnh báo còn hoạt động. |
+| `messageId` | Dùng tránh xử lý lặp một lần mở thông báo; không gộp hai cảnh báo khác nhau chỉ vì giống nội dung. |
+
+Không yêu cầu thay đổi backend cho luồng nhận cơ bản. Android channel mặc định của app sẽ được dùng khi backend không chỉ định `channelId`. Nếu canary cho thấy thông báo thời tiết quan trọng bị trễ trong Doze, đánh giá thêm cấu hình Android delivery priority ở backend bằng một thay đổi riêng.
+
+## 3. Hành vi người dùng
+
+| Trạng thái | Hiển thị mong đợi |
+| --- | --- |
+| App đang mở | `onMessage` cập nhật một banner cảnh báo trong Dashboard, gồm tên trạm, nội dung, giờ nhận, nút đóng/xem. Không tạo thêm notification hệ thống trong foreground để tránh trùng. |
+| App ở nền hoặc đóng bình thường | Android hiển thị notification trong khay thông báo/lock screen nếu quyền và channel cho phép. Không tự tạo thông báo thứ hai từ background handler. |
+| Chạm notification | `getInitialMessage` hoặc `onMessageOpenedApp` đưa người dùng về Dashboard, chọn trạm theo `device_id` hợp lệ rồi refresh dữ liệu. Nếu app/catalogue chưa sẵn sàng, giữ yêu cầu điều hướng đến khi khởi tạo xong. |
+| Người dùng từ chối quyền/tắt nhận | App vẫn dùng REST/WS bình thường; Settings thể hiện rõ chưa nhận push và cho mở cài đặt thông báo Android. |
+
+Banner trong app là **thông báo vừa nhận**, không phải trạng thái cảnh báo hiện tại hay lịch sử đầy đủ. Có thể cho người dùng đóng; khi chọn trạm khác thì chỉ hiện banner liên quan hoặc ẩn. Không thêm màn hình “lịch sử thông báo” khi chưa có nguồn sự kiện bền vững từ backend. Android quyết định diện mạo lock screen và người dùng có thể đổi/tắt âm thanh, rung, heads-up trong cài đặt hệ thống; app không cam kết “banner đỏ” ở màn hình khóa.
+
+## 4. Các bước thực hiện
+
+### A. Đăng ký Firebase Android và khóa định danh app
+
+1. Chốt `applicationId` trước khi đăng ký Firebase: giữ `com.example.weather_monitoring` nếu cần cập nhật đè lên APK đã cài, hoặc chọn ID sản phẩm ổn định nếu chưa phát hành; đổi ID sau này sẽ thành một app Android khác và không giữ dữ liệu cục bộ của app cũ.
+2. Tạo Android app trong **chính** project `adth-weather-firebase`; dùng FlutterFire CLI cấu hình chỉ Android. Kiểm tra package name, project ID, Gradle plugin và artifact cấu hình Android được sinh. Chỉ cấu hình client được đóng gói; service account ở backend không được sao chép sang app.
+3. Thêm `firebase_core`, `firebase_messaging` vào `pubspec.yaml` và commit `pubspec.lock` cùng lần cập nhật dependencies.
+
+### B. Khởi tạo, quyền và vòng đời đăng ký
+
+1. `lib/main.dart`: khởi tạo Firebase một lần trước `runApp`; đăng ký listener một lần ở tầng app root, độc lập với WS/live lease của Dashboard.
+2. Thêm `lib/data/network/push_notification_service.dart` để quản lý permission, subscribe/unsubscribe, token refresh và stream message; `lib/providers/push_notification_provider.dart` giữ trạng thái quyền/đăng ký/banner. Không log token, service account hay payload nhạy cảm.
+3. Android 13+: kiểm tra khai báo `POST_NOTIFICATIONS` trong manifest hợp nhất và xin quyền sau khi giải thích mục đích; không lặp popup khi đã từ chối. Lưu lựa chọn bật/tắt của app; khi quyền hệ thống bị đổi bên ngoài app, kiểm tra lại lúc `resumed`. Mất mạng lúc subscribe thì báo trạng thái chưa hoàn tất và thử lại khi app khởi động/resume.
+4. `lib/views/screens/settings_screen.dart`: thêm mục **“Thông báo trên điện thoại”** với trạng thái quyền và bật/tắt riêng; `Auto Alert` vẫn là cấu hình trạm. Bật → đăng ký topic, tắt → hủy đăng ký; trường hợp quyền bị từ chối cho mở cài đặt hệ thống.
+
+### C. Android channel và UI
+
+1. Tạo notification channel `adht_weather_alerts` (importance cao, âm thanh/rung bình thường, không bypass Do Not Disturb) trước lúc app nhận thông báo; khai báo channel mặc định FCM trong `android/app/src/main/AndroidManifest.xml`. Dùng `MainActivity.kt`/Android resources cho channel, tránh thêm plugin chỉ để tạo channel. Chốt ID/importance trước bản phát hành vì Android không cho app tự đổi hành vi channel đã tạo.
+2. Thêm widget banner trong `lib/views/widgets/common/` và đặt tại `lib/views/screens/main_dashboard_screen.dart` phía trên thẻ số đo. Banner dùng `notification.title/body`, hiển thị tên trạm khi `device_id` hợp lệ, cho đóng; không thay thế dữ liệu thời tiết hiện tại bằng nội dung push.
+3. Xử lý `onMessage`, `onMessageOpenedApp`, `getInitialMessage`; điều hướng qua `selectedDeviceIdProvider`/`weatherDashboardProvider.notifier.changeStation`. Với thông báo thử không có `device_id`, chỉ mở Dashboard. Chỉ thêm background handler nếu phát sinh nhu cầu xử lý dữ liệu nền; payload `notification` hiện tại đã được Android hiển thị ở nền.
+
+### D. Kiểm thử và rollout
+
+1. Unit/widget test: parser payload thiếu/sai `device_id`, loại cảnh báo lạ, nhiều tin liên tiếp, banner hiển thị/đóng; mock lớp FCM và kiểm tra bật/tắt không làm thay đổi `auto_warning` của trạm.
+2. Trên Android thật hoặc emulator có Google Play: thử Android 13+ khi cho phép và từ chối quyền; thử thêm phiên bản Android thấp hơn. Xác nhận app đăng ký **đúng project/topic**, không chỉ dựa vào kết quả `send()` của backend.
+3. Gửi tin thử topic khi app đang mở, ở nền và đã đóng; kiểm tra banner, notification hệ thống và thao tác chạm mở đúng trạm. Thử thông báo không có `data`, trạm không tồn tại, offline, cài lại app/đổi token và bật/tắt từ Settings. Kiểm tra không hiện hai notification cho một lần gửi.
+4. Cài canary trên một điện thoại trước; kiểm tra người dùng nhìn thấy push thật từ backend. Sau khi đạt mới phát hành APK rộng hơn. Nếu rollback app, giữ backend/topic hiện tại; kiểm tra thiết bị đã từng đăng ký topic và hủy đăng ký trước khi bỏ tính năng để tránh tiếp tục nhận thông báo ngoài ý muốn.
+
+## 5. Tiêu chí hoàn thành
+
+- Android app trong đúng Firebase project, cấu hình client đúng `applicationId`; APK debug/release build và toàn bộ test qua.
+- Người dùng có thể bật/tắt nhận push độc lập với `Auto Alert`; quyền bị từ chối không làm app lỗi; đăng ký topic được khôi phục sau restart/đổi token.
+- Điện thoại canary **thực nhận** một thông báo FCM ở nền/đã đóng; app đang mở hiển thị banner; chạm tin mở đúng trạm hoặc Dashboard mặc định khi thiếu `device_id`.
+- Không đưa service account vào APK/Git, không log token; Git chỉ chứa cấu hình Firebase client và `pubspec.lock` phù hợp.
+
+**Tài liệu nền:** [Firebase Flutter setup](https://firebase.google.com/docs/flutter/setup), [Firebase topic subscriptions](https://firebase.google.com/docs/cloud-messaging/manage-topic-subscriptions), [Flutter receive messages](https://firebase.google.com/docs/cloud-messaging/flutter/receive-messages), [Android notification channels](https://developer.android.com/develop/ui/views/notifications/channels), [Android notification permission](https://developer.android.com/develop/ui/views/notifications/notification-permission).

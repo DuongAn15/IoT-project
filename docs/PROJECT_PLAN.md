@@ -5,6 +5,7 @@
 > **Kiến trúc hệ thống**: 4 Tầng chuẩn IoT (Thiết bị ➔ MQTT Broker ➔ Backend Gateway & CSDL ➔ Client Apps & Web)  
 > **Công nghệ lõi**: ESP32 (FreeRTOS) + EMQX Cloud (MQTT TLS 8883) + NestJS Backend Gateway (TypeScript / Docker Compose) + Supabase (PostgreSQL) + Flutter App & Web Dashboard
 > **Trạng thái Forecast**: Tạm hoãn để phát triển sau. Source/spec được giữ lại nhưng route, cấu hình và test đang comment/disable; không tính vào chức năng hiện hành.
+> **Cập nhật FCM trên Android (29/11/2026)**: Backend đã gửi tới topic chung; app chưa tích hợp nhận/hiển thị FCM. [Kế hoạch Android hiện hành](android-push-alerts-implementation-plan.md) thay thế các mô tả FCM dự kiến ở những mục bên dưới.
 
 ---
 
@@ -274,27 +275,16 @@ Hệ thống triển khai tầng Máy chủ theo mô hình **Application Server 
 | `POST` | `/api/devices/:id/command` | `{"cmd": "buzzer", "arg": "500"}` | Nhận lệnh điều khiển còi/LED từ App và phát MQTT xuống ESP32 |
 | `PUT` | `/api/devices/:id/config` | `{"temp_max": 39.0, ...}` | Nhận cấu hình ngưỡng mới từ App, lưu DB và phát MQTT xuống ESP32 |
 
-| `POST` | `/api/notifications/register-token`| `{"fcm_token": "..."}` | Đăng ký thiết bị di động nhận thông báo đẩy khi có giông bão |
+| `POST` | `/api/notifications/register-token`| `{"fcm_token": "..."}` | Endpoint backend hiện có để đăng ký token vào topic; Android theo kế hoạch mới đăng ký topic trực tiếp bằng Firebase SDK |
 
 ---
 
 ### 5.3. Tích hợp Thông báo Đẩy Firebase Cloud Messaging (FCM)
-* **Thư viện Backend**: `firebase-admin`
-* **Cơ chế hoạt động**:
-  * Khi Mobile App khởi chạy, nó gửi `fcm_token` lên Backend qua endpoint `/api/notifications/register-token`.
-  * Trong hàm xử lý `/api/telemetry`, Alert Engine liên tục kiểm tra ngưỡng:
-    ```javascript
-    if (payload.temp >= sysConfig.temp_max || payload.wind_speed >= sysConfig.wind_max) {
-      await admin.messaging().send({
-        topic: 'adht_weather_alerts',
-        notification: {
-          title: '⚠️ CẢNH BÁO THỜI TIẾT KHẨN CẤP!',
-          body: `Phát hiện giông bão giật ${payload.wind_speed} m/s tại ${payload.device_id}!`
-        },
-        data: { device_id: payload.device_id, type: 'CRITICAL_ALERT' }
-      });
-    }
-    ```
+
+- **Hiện trạng backend:** `NotificationsService` dùng `firebase-admin` để gửi `notification.title/body` và dữ liệu cảnh báo tới topic chung `adht_weather_alerts`. Lệnh gửi thành công chưa chứng minh điện thoại đã nhận.
+- **Hiện trạng Android:** App chưa có Firebase client, đăng ký topic, xin quyền thông báo hoặc giao diện nhận cảnh báo.
+- **Phương án Android:** App đăng ký trực tiếp topic `adht_weather_alerts` bằng `firebase_messaging` khi người dùng bật nhận thông báo. Endpoint `/api/notifications/register-token` vẫn tồn tại nhưng không thuộc luồng Android bản đầu. Một topic chung có nghĩa mọi app đăng ký đều nhận cảnh báo từ mọi trạm.
+- **Hành vi dự kiến:** Đang mở app thì hiện banner trong Dashboard; nền/đã đóng thì Android hiện notification theo quyền và cài đặt channel; chạm tin mở trạm theo `device_id` hợp lệ hoặc về Dashboard. Chi tiết và tiêu chí nghiệm thu tại [kế hoạch cảnh báo đẩy Android](android-push-alerts-implementation-plan.md).
 
 ---
 

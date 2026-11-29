@@ -143,6 +143,9 @@ Tách biệt hoàn toàn với `.../telemetry/log` (P04 history) và `.../ack` (
    - Dùng `alert_deliveries` trong Postgres để chống gửi trùng FCM qua retry / restart / multi-instance.
 
 ### 4.3 Flutter App (`adht-weather-app`)
+
+> Phần FCM trên Android được cập nhật riêng tại [kế hoạch cảnh báo đẩy Android](android-push-alerts-implementation-plan.md). Các bước dưới đây ghi lại phạm vi P07 trước đó.
+
 1. **Dependencies ([`pubspec.yaml`](../adht-weather-app/pubspec.yaml)):** thêm `socket_io_client` (FCM `firebase_messaging` có thể bật theo feature flag nếu project đã cấu hình `google-services.json`).
 2. **`WeatherSocketService` (`lib/data/network/weather_socket_service.dart`):**
    - Kết nối `/ws/telemetry` với `auth: {'token': ApiConstants.apiAuthToken}`.

@@ -2,18 +2,19 @@
 
 Ứng dụng đa nền tảng (Android, iOS & Web) thuộc hệ sinh thái **Trạm quan trắc thời tiết thông minh ADHT**.
 
-Ứng dụng kết nối **DUY NHẤT với Backend Gateway** (Mô hình bảo mật Single Gateway - không lộ Database Key):
+Ứng dụng dùng Backend Gateway cho REST và WebSocket (không lộ Database Key). Các chức năng:
+
 1. **Giám sát thời gian thực (Realtime Dashboard)**: Lắng nghe kênh **WebSocket** từ Backend để cập nhật số đo nhiệt độ, độ ẩm, gió, mưa mỗi 5 giây.
 2. **Biểu đồ & Phân tích lịch sử (Historical Analytics)**: Gọi **REST API** Backend để vẽ biểu đồ diễn biến thời tiết 1H, 6H, 24H, 3D, 7D đã được làm mịn (Downsampled) bằng thư viện `fl_chart`.
 3. **Điều khiển & Cài đặt từ xa (Remote Control)**: Gọi **REST API** Backend để gửi lệnh bật còi, đổi LED, reboot trạm và cập nhật ngưỡng cảnh báo NVS.
-4. **Nhận Cảnh Báo Sớm Khẩn Cấp (Firebase FCM)**: Tích hợp **Firebase Cloud Messaging** để rung chuông và hiện banner cảnh báo đỏ trên màn hình khóa khi có giông bão, mưa to kể cả khi tắt App.
+4. **Cảnh báo đẩy Android (chưa triển khai trong app)**: Backend đã gửi FCM; app cần đăng ký Firebase, nhận topic và hiển thị cảnh báo theo [kế hoạch Android](../docs/android-push-alerts-implementation-plan.md).
 
 ---
 
 ## 🚀 Công nghệ sử dụng
 - **Framework**: [Flutter](https://flutter.dev/) (Dart SDK - Hỗ trợ Mobile & Web)
 - **Giao thức mạng**: REST API (`dio`) + Realtime (`web_socket_channel`) kết nối trực tiếp với **Backend Gateway**
-- **Thông báo đẩy (Push Alerts)**: **Firebase Cloud Messaging (FCM)**
+- **Thông báo đẩy Android (dự kiến)**: Firebase Cloud Messaging (FCM)
 - **Thư viện biểu đồ**: `fl_chart` (Vẽ biểu đồ đường cong nhiệt độ, độ ẩm và biểu đồ cột lượng mưa)
 - **Quản lý trạng thái (State Management)**: `provider`
 
