@@ -62,7 +62,7 @@ void main() {
 
       // 2. Mục 1: Command với 3 nút bấm
       expect(find.text('Command'), findsOneWidget);
-      expect(find.text('Bật LED'), findsOneWidget);
+      expect(find.text('Toggle LED'), findsOneWidget);
       expect(find.text('Buzzer'), findsOneWidget);
       expect(find.text('Reset'), findsOneWidget);
 
@@ -158,11 +158,11 @@ void main() {
       expect(find.text('41.5'), findsOneWidget);
       expect(find.text('12.5'), findsOneWidget);
       await tester.scrollUntilVisible(
-        find.text('Phiên bản: desired v3 · reported v2'),
+        find.text('Đang chờ trạm áp dụng (v2/v3)'),
         200,
         scrollable: find.byType(Scrollable).first,
       );
-      expect(find.text('Phiên bản: desired v3 · reported v2'), findsOneWidget);
+      expect(find.text('Đang chờ trạm áp dụng (v2/v3)'), findsOneWidget);
     });
 
     test('DeviceConfigNotifier discards stale loadStationState response after switching station', () async {
@@ -184,6 +184,42 @@ void main() {
       await loadA;
       // Must still show station B's version 5, not stale station A's 99
       expect(container.read(deviceConfigProvider).desiredVersion, 5);
+    });
+
+    test('Command and config status reset on station switch without noisy toast', () async {
+      final repo = _FakeDeviceRepo()
+        ..nextOperationStatus = OperationLifecycleStatus.applied;
+      final container = ProviderContainer(
+        overrides: [deviceRepositoryProvider.overrideWithValue(repo)],
+      );
+      addTearDown(container.dispose);
+
+      await container
+          .read(deviceCommandProvider.notifier)
+          .sendInstantCommand('toggle_led', labelVi: 'đổi trạng thái đèn');
+      expect(
+        container.read(deviceCommandProvider).operationStatus,
+        OperationLifecycleStatus.published,
+      );
+      expect(container.read(deviceCommandProvider).lastSuccessMessage, isNull);
+
+      await container.read(deviceCommandProvider.notifier).reconcileActiveOperation();
+      expect(
+        container.read(deviceCommandProvider).operationStatus,
+        OperationLifecycleStatus.applied,
+      );
+      expect(container.read(deviceCommandProvider).lastSuccessMessage, isNull);
+
+      await container.read(deviceConfigProvider.notifier).saveConfig();
+      expect(container.read(deviceConfigProvider).operationStatus, isNotNull);
+      expect(container.read(deviceConfigProvider).lastSuccessMessage, isNull);
+
+      container.read(selectedDeviceIdProvider.notifier).state = 'adht_weather_03';
+
+      expect(container.read(deviceCommandProvider).operationStatus, isNull);
+      expect(container.read(deviceCommandProvider).activeOperationId, isNull);
+      expect(container.read(deviceConfigProvider).operationStatus, isNull);
+      expect(container.read(deviceConfigProvider).activeOperationId, isNull);
     });
   });
 }

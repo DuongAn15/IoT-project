@@ -4,6 +4,7 @@ import '../../core/constants/api_constants.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/constants/app_dimensions.dart';
 import '../../data/models/device_config_model.dart';
+import '../../data/models/device_operation_model.dart';
 import '../../data/models/station_info.dart';
 import '../../providers/device_settings_provider.dart';
 import '../../providers/station_catalogue_provider.dart';
@@ -153,10 +154,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             const SizedBox(height: AppDimensions.spaceSm),
             _buildCommandCard(),
             if (cmdState.operationStatus != null) ...[
-              const SizedBox(height: AppDimensions.spaceXs),
-              _buildOperationStatusRow(
-                label: 'Lệnh: ${cmdState.operationStatus!.labelVi}',
-                onReconcile: () => ref
+              const SizedBox(height: AppDimensions.spaceSm),
+              _buildOperationStatusBanner(
+                status: cmdState.operationStatus!,
+                label: cmdState.operationStatus!.labelVi,
+                onRefresh: () => ref
                     .read(deviceCommandProvider.notifier)
                     .reconcileActiveOperation(),
               ),
@@ -168,12 +170,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             const SizedBox(height: AppDimensions.spaceSm),
             _buildConfigCard(),
             if (cfgState.desiredVersion > 0 || cfgState.operationStatus != null) ...[
-              const SizedBox(height: AppDimensions.spaceXs),
-              _buildOperationStatusRow(
-                label:
-                    'Phiên bản: desired v${cfgState.desiredVersion} · reported v${cfgState.reportedVersion}'
-                    '${cfgState.operationStatus != null ? ' (${cfgState.operationStatus!.labelVi})' : ''}',
-                onReconcile: () => ref
+              const SizedBox(height: AppDimensions.spaceSm),
+              _buildOperationStatusBanner(
+                status: cfgState.operationStatus ??
+                    (cfgState.reportedVersion >= cfgState.desiredVersion
+                        ? OperationLifecycleStatus.applied
+                        : OperationLifecycleStatus.published),
+                label: cfgState.operationStatus != null
+                    ? '${cfgState.operationStatus!.labelVi} (v${cfgState.reportedVersion}/v${cfgState.desiredVersion})'
+                    : (cfgState.reportedVersion >= cfgState.desiredVersion
+                        ? 'Đã đồng bộ cấu hình (v${cfgState.reportedVersion})'
+                        : 'Đang chờ trạm áp dụng (v${cfgState.reportedVersion}/v${cfgState.desiredVersion})'),
+                onRefresh: () => ref
                     .read(deviceConfigProvider.notifier)
                     .reconcileActiveConfig(),
               ),
@@ -233,7 +241,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 return DropdownMenuItem<String>(
                   value: station.deviceId,
                   child: Text(
-                    '${station.deviceId} (${station.name})',
+                    station.name,
                     style: const TextStyle(fontWeight: FontWeight.w500),
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -252,27 +260,61 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Widget _buildOperationStatusRow({
+  Widget _buildOperationStatusBanner({
+    required OperationLifecycleStatus status,
     required String label,
-    required VoidCallback onReconcile,
+    required VoidCallback onRefresh,
   }) {
     final theme = Theme.of(context);
-    return Row(
-      children: [
-        Expanded(
-          child: Text(
-            label,
-            style: theme.textTheme.bodySmall?.copyWith(
-              fontWeight: FontWeight.w500,
+    final isError = status == OperationLifecycleStatus.failed ||
+        status == OperationLifecycleStatus.expired;
+    final isSuccess = status == OperationLifecycleStatus.applied;
+    final accentColor = isError
+        ? AppColors.error
+        : isSuccess
+            ? AppColors.success
+            : AppColors.primaryLight;
+    final icon = isError
+        ? Icons.error_outline_rounded
+        : isSuccess
+            ? Icons.check_circle_outline_rounded
+            : Icons.schedule_rounded;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppDimensions.spaceMd,
+        vertical: AppDimensions.spaceSm,
+      ),
+      decoration: BoxDecoration(
+        color: accentColor.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(AppDimensions.radiusMd),
+        border: Border.all(color: accentColor.withValues(alpha: 0.25)),
+      ),
+      child: Row(
+        children: [
+          Icon(icon, size: 18, color: accentColor),
+          const SizedBox(width: AppDimensions.spaceSm),
+          Expanded(
+            child: Text(
+              label,
+              style: theme.textTheme.bodySmall?.copyWith(
+                fontWeight: FontWeight.w600,
+                color: accentColor,
+              ),
             ),
           ),
-        ),
-        TextButton.icon(
-          onPressed: onReconcile,
-          icon: const Icon(Icons.sync_rounded, size: 16),
-          label: const Text('Đối soát'),
-        ),
-      ],
+          if (!status.isTerminal)
+            TextButton(
+              onPressed: onRefresh,
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: AppDimensions.spaceSm),
+                minimumSize: const Size(0, 32),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text('Kiểm tra'),
+            ),
+        ],
+      ),
     );
   }
 
@@ -305,10 +347,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         padding: const EdgeInsets.all(AppDimensions.spaceMd),
         child: Row(
           children: [
-            // 1. Nút Bật LED
+            // 1. Nút Toggle LED
             Expanded(
               child: _buildCommandButton(
-                label: 'Bật LED',
+                label: 'Toggle LED',
                 icon: Icons.lightbulb_rounded,
                 color: AppColors.warning,
                 isLoading: commandState.activeCommand == 'led',
@@ -316,7 +358,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onPressed: () => notifier.sendInstantCommand(
                   'led',
                   arg: '1',
-                  labelVi: 'bật đèn',
+                  labelVi: 'đổi trạng thái đèn',
                 ),
               ),
             ),

@@ -40,21 +40,21 @@ enum OperationLifecycleStatus {
   String get labelVi {
     switch (this) {
       case OperationLifecycleStatus.queued:
-        return 'Đang xếp hàng gửi';
+        return 'Đang gửi lệnh...';
       case OperationLifecycleStatus.published:
-        return 'Đã gửi qua broker (chờ trạm xác nhận)';
+        return 'Đang chờ trạm phản hồi...';
       case OperationLifecycleStatus.accepted:
-        return 'Trạm đã tiếp nhận';
+        return 'Trạm đã nhận lệnh';
       case OperationLifecycleStatus.persisted:
-        return 'Trạm đã lưu NVS';
+        return 'Trạm đã lưu cấu hình';
       case OperationLifecycleStatus.applied:
-        return 'Trạm đã áp dụng';
+        return 'Đã hoàn tất';
       case OperationLifecycleStatus.failed:
-        return 'Thực thi thất bại';
+        return 'Không thể thực hiện';
       case OperationLifecycleStatus.expired:
-        return 'Đã hết hạn';
+        return 'Hết thời gian chờ';
       case OperationLifecycleStatus.unknown:
-        return 'Chưa rõ trạng thái';
+        return 'Đang kiểm tra...';
     }
   }
 }

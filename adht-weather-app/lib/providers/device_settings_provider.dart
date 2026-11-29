@@ -72,7 +72,11 @@ class DeviceCommandState {
 class DeviceCommandNotifier extends StateNotifier<DeviceCommandState> {
   final Ref ref;
 
-  DeviceCommandNotifier(this.ref) : super(const DeviceCommandState());
+  DeviceCommandNotifier(this.ref) : super(const DeviceCommandState()) {
+    ref.listen<String>(selectedDeviceIdProvider, (_, _) {
+      state = const DeviceCommandState();
+    });
+  }
 
   /// Gửi lệnh điều khiển ngay lập tức khi ấn nút
   Future<bool> sendInstantCommand(String cmd, {String? arg, String? labelVi}) async {
@@ -93,6 +97,9 @@ class DeviceCommandNotifier extends StateNotifier<DeviceCommandState> {
         command: DeviceCommandModel(cmd: cmd, arg: arg),
         requestId: requestId,
       );
+      if (ref.read(selectedDeviceIdProvider) != deviceId) {
+        return false;
+      }
 
       final displayName = labelVi ?? cmd;
       if (result.status != OperationLifecycleStatus.failed &&
@@ -101,7 +108,6 @@ class DeviceCommandNotifier extends StateNotifier<DeviceCommandState> {
           clearActiveCommand: true,
           activeOperationId: result.operationId ?? requestId,
           operationStatus: result.status,
-          lastSuccessMessage: '$displayName ($deviceId): ${result.status.labelVi}',
         );
         return true;
       } else {
@@ -110,11 +116,14 @@ class DeviceCommandNotifier extends StateNotifier<DeviceCommandState> {
           activeOperationId: result.operationId ?? requestId,
           operationStatus: result.status,
           errorMessage: result.errorMessage ??
-              'Trạm $deviceId không tiếp nhận lệnh "$displayName".',
+              'Không thể gửi lệnh "$displayName" tới trạm.',
         );
         return false;
       }
     } catch (e) {
+      if (ref.read(selectedDeviceIdProvider) != deviceId) {
+        return false;
+      }
       state = state.copyWith(
         clearActiveCommand: true,
         operationStatus: OperationLifecycleStatus.unknown,
@@ -134,18 +143,20 @@ class DeviceCommandNotifier extends StateNotifier<DeviceCommandState> {
         deviceId: deviceId,
         operationId: opId,
       );
+      if (ref.read(selectedDeviceIdProvider) != deviceId) {
+        return;
+      }
       state = state.copyWith(
         operationStatus: result.status,
-        lastSuccessMessage: result.status == OperationLifecycleStatus.applied
-            ? 'Trạm $deviceId đã thực thi lệnh'
-            : null,
         errorMessage: result.status == OperationLifecycleStatus.failed ||
                 result.status == OperationLifecycleStatus.expired
             ? (result.errorMessage ?? result.status.labelVi)
             : null,
       );
     } catch (_) {
-      state = state.copyWith(operationStatus: OperationLifecycleStatus.unknown);
+      if (ref.read(selectedDeviceIdProvider) == deviceId) {
+        state = state.copyWith(operationStatus: OperationLifecycleStatus.unknown);
+      }
     }
   }
 
@@ -221,7 +232,15 @@ class DeviceConfigNotifier extends StateNotifier<DeviceConfigState> {
           DeviceConfigState(
             config: DeviceConfigModel.initialDefault(),
           ),
-        );
+        ) {
+    ref.listen<String>(selectedDeviceIdProvider, (_, _) {
+      _activeLoadId++;
+      state = DeviceConfigState(
+        config: state.config,
+        snapshotRevision: state.snapshotRevision,
+      );
+    });
+  }
 
   void updateTempMax(double? value) {
     state = state.copyWith(
@@ -312,6 +331,9 @@ class DeviceConfigNotifier extends StateNotifier<DeviceConfigState> {
         expectedVersion: state.desiredVersion,
         requestId: requestId,
       );
+      if (ref.read(selectedDeviceIdProvider) != deviceId) {
+        return false;
+      }
 
       if (result.status != OperationLifecycleStatus.failed &&
           result.status != OperationLifecycleStatus.expired) {
@@ -320,7 +342,6 @@ class DeviceConfigNotifier extends StateNotifier<DeviceConfigState> {
           desiredVersion: result.desiredVersion ?? state.desiredVersion,
           activeOperationId: result.operationId ?? requestId,
           operationStatus: result.status,
-          lastSuccessMessage: 'Cấu hình $deviceId: ${result.status.labelVi}',
         );
         return true;
       } else {
@@ -329,11 +350,14 @@ class DeviceConfigNotifier extends StateNotifier<DeviceConfigState> {
           activeOperationId: result.operationId ?? requestId,
           operationStatus: result.status,
           errorMessage: result.errorMessage ??
-              'Trạm $deviceId không tiếp nhận cấu hình mới.',
+              'Không thể áp dụng cấu hình mới cho trạm.',
         );
         return false;
       }
     } catch (e) {
+      if (ref.read(selectedDeviceIdProvider) != deviceId) {
+        return false;
+      }
       state = state.copyWith(
         isSaving: false,
         operationStatus: OperationLifecycleStatus.unknown,
