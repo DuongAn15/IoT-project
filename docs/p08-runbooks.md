@@ -81,6 +81,17 @@ Tài liệu vận hành cho hệ thống ADHT Smart Weather Station (ESP32 Firmw
 
 ---
 
+### 5.4. Triển khai và rollback đánh giá cảnh báo số v1/v2
+
+1. Áp dụng [`p08-alert-evaluation-migration.sql`](./p08-alert-evaluation-migration.sql) **sau** `p07-live-alerts-migration.sql` và **trước** khi deploy backend có `evaluateNumericAlert`. Migration chỉ thêm cột/RPC, giữ `claim_alert_delivery` để backend cũ vẫn chạy khi rollback. Không deploy backend mới nếu RPC chưa xuất hiện trong Supabase PostgREST schema cache; migration gửi `NOTIFY pgrst, 'reload schema'`.
+2. Kiểm tra schema: `SELECT column_name FROM information_schema.columns WHERE table_schema='public' AND table_name='alert_deliveries' AND column_name IN ('active_source','active_observed_at','last_live_observed_at','last_v2_end_at');` phải có 4 hàng. Kiểm tra quyền RPC bằng service role của backend; không cấp cho `anon`/`authenticated`.
+3. Deploy backend. Kiểm tra `GET /health/ready`, `GET /health/metrics`; `notifications.alert_evaluation_failed` phải giữ nguyên khi có dữ liệu mới. Nếu bộ đếm tăng, kiểm tra migration, quyền RPC và PostgREST schema cache trước khi thử lại. RPC lỗi sẽ **không** gửi cảnh báo số từ RAM.
+4. Canary 1 trạm: gửi v2 nhiệt độ cao → bình thường → cao, kỳ vọng 2 push; thử khi backend restart giữa hai lần. Sau đó bật live, gửi nhiệt độ cao rồi v2 bình thường có cửa sổ chồng mẫu live, kỳ vọng v2 không xóa cảnh báo; cửa sổ v2 hoàn toàn sau mẫu live được phép xóa. Đối chiếu `alert_deliveries` (`is_active`, `active_source`, `active_observed_at`, `last_live_observed_at`, `last_v2_end_at`) và số push thực nhận. Dùng trạm/thiết bị test, tránh thử ngưỡng trên trạm thật đang vận hành.
+5. Nếu cần rollback, deploy backend phiên bản trước; **giữ nguyên** cột/RPC P08 để dữ liệu và backend cũ còn tương thích. Sau khi ổn định, điều tra lỗi dựa trên `notifications.alert_evaluation_failed`, `notifications.fcm_failed` và hàng `alert_deliveries`; không xóa hàng/cột khi backend đang chạy.
+
+Giới hạn hiện tại: chỉ có một backend; v2 minute log chỉ quyết định cảnh báo khi đồng hồ đã đồng bộ, cửa sổ còn mới và trạng thái trạm hợp lệ. Cảnh báo `SENSOR_FAULT` tiếp tục dùng event/status P07. Các bài test PostgreSQL tạm và unit test không thay thế canary Supabase/MQTT/FCM thật.
+
+
 ## 6. Failure Matrix & Trạng thái Kiểm chứng
 
 | Kịch bản lỗi | Cơ chế bảo vệ đã cài đặt | Trạng thái kiểm chứng |
