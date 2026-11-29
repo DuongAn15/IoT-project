@@ -256,7 +256,7 @@ class SimulatorConnectionTests(unittest.TestCase):
             self.assertEqual(json.loads(ack_calls[0].args[1])["request_id"], "cmd-offline")
 
     def test_rain_tip_accumulator_increments_over_ticks(self):
-        with patch.object(simulator.mqtt, "Client"):
+        with patch.object(simulator.mqtt, "Client"), patch.object(simulator.random, "uniform", return_value=0.0):
             node = simulator.SimulatedEsp32Node(
                 simulator.VIRTUAL_NODE_PROFILES[1],  # adht_weather_03 (base_rain=32.0)
                 "example.invalid", 8883, "test", "test",
