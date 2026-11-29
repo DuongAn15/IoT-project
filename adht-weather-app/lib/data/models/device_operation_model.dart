@@ -37,7 +37,9 @@ enum OperationLifecycleStatus {
       this == OperationLifecycleStatus.failed ||
       this == OperationLifecycleStatus.expired;
 
-  String get labelVi {
+  String get labelVi => commandLabelVi;
+
+  String get commandLabelVi {
     switch (this) {
       case OperationLifecycleStatus.queued:
         return 'Đang gửi lệnh...';
@@ -46,9 +48,30 @@ enum OperationLifecycleStatus {
       case OperationLifecycleStatus.accepted:
         return 'Trạm đã nhận lệnh';
       case OperationLifecycleStatus.persisted:
+        return 'Trạm đã tiếp nhận';
+      case OperationLifecycleStatus.applied:
+        return 'Đã thực thi lệnh';
+      case OperationLifecycleStatus.failed:
+        return 'Không thể thực hiện';
+      case OperationLifecycleStatus.expired:
+        return 'Hết thời gian chờ';
+      case OperationLifecycleStatus.unknown:
+        return 'Đang kiểm tra...';
+    }
+  }
+
+  String get configLabelVi {
+    switch (this) {
+      case OperationLifecycleStatus.queued:
+        return 'Đang lưu cấu hình...';
+      case OperationLifecycleStatus.published:
+        return 'Đang chờ trạm cập nhật cấu hình...';
+      case OperationLifecycleStatus.accepted:
+        return 'Trạm đã nhận cấu hình';
+      case OperationLifecycleStatus.persisted:
         return 'Trạm đã lưu cấu hình';
       case OperationLifecycleStatus.applied:
-        return 'Đã hoàn tất';
+        return 'Đã áp dụng cấu hình';
       case OperationLifecycleStatus.failed:
         return 'Không thể thực hiện';
       case OperationLifecycleStatus.expired:

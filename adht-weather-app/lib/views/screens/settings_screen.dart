@@ -177,10 +177,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ? OperationLifecycleStatus.applied
                         : OperationLifecycleStatus.published),
                 label: cfgState.operationStatus != null
-                    ? '${cfgState.operationStatus!.labelVi} (v${cfgState.reportedVersion}/v${cfgState.desiredVersion})'
+                    ? cfgState.operationStatus!.configLabelVi
                     : (cfgState.reportedVersion >= cfgState.desiredVersion
-                        ? 'Đã đồng bộ cấu hình (v${cfgState.reportedVersion})'
-                        : 'Đang chờ trạm áp dụng (v${cfgState.reportedVersion}/v${cfgState.desiredVersion})'),
+                        ? 'Đã áp dụng cấu hình'
+                        : 'Đang chờ trạm cập nhật cấu hình...'),
                 onRefresh: () => ref
                     .read(deviceConfigProvider.notifier)
                     .reconcileActiveConfig(),

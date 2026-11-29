@@ -158,11 +158,11 @@ void main() {
       expect(find.text('41.5'), findsOneWidget);
       expect(find.text('12.5'), findsOneWidget);
       await tester.scrollUntilVisible(
-        find.text('Đang chờ trạm áp dụng (v2/v3)'),
+        find.text('Đang chờ trạm cập nhật cấu hình...'),
         200,
         scrollable: find.byType(Scrollable).first,
       );
-      expect(find.text('Đang chờ trạm áp dụng (v2/v3)'), findsOneWidget);
+      expect(find.text('Đang chờ trạm cập nhật cấu hình...'), findsOneWidget);
     });
 
     test('DeviceConfigNotifier discards stale loadStationState response after switching station', () async {
