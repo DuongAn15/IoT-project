@@ -44,7 +44,7 @@ export class HealthController {
   async ready(@Res({ passthrough: true }) res: Response) {
     const snapshot = this.mqttService.getObservabilitySnapshot();
     const dbConfigured = this.configService
-      ? Boolean(this.configService.get<string>('supabase.url') && this.configService.get<string>('supabase.serviceRoleKey'))
+      ? Boolean(this.configService.get<string>('supabase.url') && this.configService.get<string>('supabase.key'))
       : true;
     const dbReachable = dbConfigured && typeof this.supabaseService?.checkReadiness === 'function'
       ? await this.supabaseService.checkReadiness()

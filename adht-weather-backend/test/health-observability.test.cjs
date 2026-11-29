@@ -13,7 +13,7 @@ test('HealthController separates liveness (/health) from readiness (/health/read
   const configOk = {
     get(key) {
       if (key === 'supabase.url') return 'https://example.supabase.co';
-      if (key === 'supabase.serviceRoleKey') return 'service-role-key';
+      if (key === 'supabase.key') return 'service-role-key';
       return undefined;
     },
   };
