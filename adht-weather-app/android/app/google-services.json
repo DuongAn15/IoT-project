@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "658365049884",
+    "project_id": "adth-weather-firebase",
+    "storage_bucket": "adth-weather-firebase.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:658365049884:android:549e13ce9d7280b85403d9",
+        "android_client_info": {
+          "package_name": "com.example.weather_monitoring"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBl9qlNMNGK_bp-ocEbkf2BdUy_I02UINQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
