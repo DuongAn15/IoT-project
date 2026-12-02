@@ -103,4 +103,11 @@ Banner trong app là **thông báo vừa nhận**, không phải trạng thái c
 
 **Đã kiểm chứng tự động:** `flutter analyze` sạch; `flutter test` 75/75 (25 test mới trong `test/push_notification_test.dart`); `flutter build apk --debug` và `--release` (R8) thành công với AGP 9.3.1 + `com.google.gms.google-services` 4.6.0.
 
+**Đã thử trên emulator Android 16 (API 36, Google Play), 02/12/2026** — gửi tin tới topic bằng Firebase Admin, cùng định dạng `sendAlert` của backend:
+- Lần đầu: hộp thoại giải thích → popup quyền Android → Settings báo "Đang nhận cảnh báo từ tất cả các trạm" (đăng ký topic thành công).
+- App mở: banner thay bằng tin mới, icon theo `alert_type`, nút "Xem trạm này"; **không** có notification hệ thống.
+- App ở nền: heads-up với small icon đơn sắc + màu app, một notification duy nhất; chạm → mở Dashboard đúng trạm `device_id`.
+- App đã bị kill (`am kill`): vẫn nhận notification; chạm → khởi động nguội vào đúng trạm (qua `getInitialMessage`), không hỏi lại opt-in.
+- Chưa thử: từ chối quyền trên máy thật, Android < 13, thiết bị thật (canary) và cảnh báo thật do backend sinh ra.
+
 **Tài liệu nền:** [Firebase Flutter setup](https://firebase.google.com/docs/flutter/setup), [Firebase topic subscriptions](https://firebase.google.com/docs/cloud-messaging/manage-topic-subscriptions), [Flutter receive messages](https://firebase.google.com/docs/cloud-messaging/flutter/receive-messages), [Android notification channels](https://developer.android.com/develop/ui/views/notifications/channels), [Android notification permission](https://developer.android.com/develop/ui/views/notifications/notification-permission).
