@@ -295,6 +295,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Cảnh báo nhiệt độ cao'), findsOneWidget);
       expect(find.textContaining('Trạm IoT 02'), findsOneWidget);
+      expect(find.textContaining('Nhận lúc 09:30'), findsOneWidget, reason: 'giờ 24h như phần còn lại của app');
 
       await tester.tap(find.text('Xem trạm này'));
       await tester.pumpAndSettle();

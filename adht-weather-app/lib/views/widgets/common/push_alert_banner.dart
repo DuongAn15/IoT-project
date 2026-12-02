@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/constants/api_constants.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_dimensions.dart';
+import '../../../core/utils/date_time_formatter.dart';
 import '../../../data/models/push_alert_message.dart';
 import '../../../data/models/station_info.dart';
 import '../../../providers/device_settings_provider.dart';
@@ -64,7 +65,7 @@ class PushAlertBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final accent = _accentFor(alert.type);
-    final time = TimeOfDay.fromDateTime(alert.receivedAt).format(context);
+    final time = DateTimeFormatter.formatTime(alert.receivedAt);
     final meta = [?stationName, 'Nhận lúc $time'].join(' • ');
 
     return Semantics(
