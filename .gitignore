@@ -29,6 +29,8 @@ secrets.h
 serviceAccountKey.json
 # Private key Firebase Admin tải từ Firebase Console
 *firebase-adminsdk*.json
+# Firebase Android SDK config, downloaded locally for APK builds.
+google-services.json
 
 # Python
 __pycache__/

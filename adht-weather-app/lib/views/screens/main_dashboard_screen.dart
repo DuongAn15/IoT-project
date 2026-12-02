@@ -15,6 +15,7 @@ import '../widgets/charts/seven_day_average_chart.dart';
 import '../widgets/common/app_header_bar.dart';
 import '../widgets/common/custom_pull_refresh.dart';
 import '../widgets/common/offline_indicator.dart';
+import '../widgets/common/push_alert_banner.dart';
 import '../widgets/common/shimmer_card_skeleton.dart';
 import '../widgets/current/hero_weather_card.dart';
 import 'history_7d_screen.dart';
@@ -133,6 +134,9 @@ class _MainDashboardScreenState extends ConsumerState<MainDashboardScreen>
                           // 2. Offline Indicator if offline
                           if (state.isOffline)
                             OfflineIndicator(lastSavedTime: state.lastUpdated),
+
+                          // Cảnh báo đẩy vừa nhận khi app đang mở (FCM foreground)
+                          const PushAlertBannerSlot(),
 
                           // 3. Unified Hero Weather Card (liền khối với đầy đủ 4 chỉ số cảm biến)
                           HeroWeatherCard(

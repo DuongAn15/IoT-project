@@ -1,7 +1,8 @@
 # Kế hoạch cảnh báo đẩy trên app Android
 
-**Trạng thái:** Đề xuất, chưa triển khai mã FCM trong app. Khảo sát ngày 29/11/2026.  
-**Phạm vi:** Android của `adht-weather-app`; giữ backend một instance và topic FCM chung hiện có. iOS/Web, lịch sử cảnh báo bền vững và phân quyền theo người dùng nằm ngoài đợt này.
+**Trạng thái:** Đã triển khai mã trên nhánh `feat-app/push-alerts` (02/12/2026); còn chờ kiểm thử thủ công trên điện thoại/emulator (mục 4.D bước 2–4). Khảo sát ban đầu ngày 29/11/2026. Xem **mục 6** cho các quyết định đã chốt và điểm khác so với đề xuất.
+
+**Phạm vi:** Android của `adht-weather-app`; giữ backend một instance và topic FCM chung hiện có. iOS (cần Apple Developer trả phí + máy Mac — **đã quyết định bỏ**), Web, lịch sử cảnh báo bền vững và phân quyền theo người dùng nằm ngoài đợt này.
 
 ## 1. Cơ sở khảo sát
 
@@ -72,5 +73,35 @@ Banner trong app là **thông báo vừa nhận**, không phải trạng thái c
 - Người dùng có thể bật/tắt nhận push độc lập với `Auto Alert`; quyền bị từ chối không làm app lỗi; đăng ký topic được khôi phục sau restart/đổi token.
 - Điện thoại canary **thực nhận** một thông báo FCM ở nền/đã đóng; app đang mở hiển thị banner; chạm tin mở đúng trạm hoặc Dashboard mặc định khi thiếu `device_id`.
 - Không đưa service account vào APK/Git, không log token; Git chỉ chứa cấu hình Firebase client và `pubspec.lock` phù hợp.
+
+## 6. Kết quả triển khai (02/12/2026)
+
+**Quyết định đã chốt**
+- Giữ `applicationId = com.example.weather_monitoring` (đồ án học tập, APK đã cài trên máy thật). Android app đã đăng ký trong project `adth-weather-firebase`; `android/app/google-services.json` là cấu hình client, được commit.
+- Lưu lựa chọn bật/tắt bằng `shared_preferences` (khóa `push_alerts_enabled`, `null` = chưa từng chọn).
+- Chỉ Android: `main.dart` chỉ gọi `Firebase.initializeApp()` trên Android; nền tảng khác (và khi Firebase lỗi) dùng `NoopPushNotificationService`.
+
+**Thành phần**
+
+| File | Vai trò |
+| --- | --- |
+| `lib/data/models/push_alert_message.dart` | Parse payload an toàn (`device_id` kiểm tra định dạng, `alert_type` lạ → `generic`, chuỗi dự phòng) |
+| `lib/data/network/push_notification_service.dart` | Interface + bản no-op |
+| `lib/data/network/firebase_push_notification_service.dart` | FCM + MethodChannel `adht_weather/notifications` |
+| `lib/data/storage/push_preferences_storage.dart` | Lưu lựa chọn (shared_preferences, khởi tạo lười) |
+| `lib/providers/push_notification_provider.dart` | Vòng đời: subscribe mỗi lần khởi động/đổi token, timeout 20s → `failed` và thử lại khi `resumed`; banner; yêu cầu điều hướng; chống xử lý lặp theo `messageId` |
+| `lib/views/widgets/common/push_notification_host.dart` | Ở `MaterialApp.builder`: khởi tạo, kiểm tra quyền khi `resumed`, hộp thoại hỏi lần đầu, chạm notification → `popUntil` về Dashboard + chọn trạm nếu có trong catalogue (ngược lại refresh trạm hiện tại) |
+| `lib/views/widgets/common/push_alert_banner.dart` | Banner trên Dashboard |
+| `lib/views/widgets/settings/push_notification_settings_card.dart` | Mục "Thông báo trên điện thoại" trong Settings |
+| `android/.../MainActivity.kt`, `res/values/push_notifications.xml`, `res/drawable/ic_stat_weather_alert.xml`, `AndroidManifest.xml` | Channel `adht_weather_alerts` (IMPORTANCE_HIGH), small icon đơn sắc, màu, mở cài đặt thông báo, kiểm tra channel bị tắt |
+
+**Khác so với đề xuất ban đầu**
+- Banner hiện cho **mọi trạm** (kèm tên trạm và nút "Xem trạm này" khi khác trạm đang xem) thay vì ẩn tin của trạm khác: ở foreground Android không hiện notification hệ thống, nên ẩn banner sẽ làm mất cảnh báo.
+- Thêm hộp thoại hỏi một lần lúc mở app (giải thích mục đích trước popup quyền Android 13+). "Để sau" lưu `false`; đóng hộp thoại không chọn thì hỏi lại lần mở sau. App không tự xin quyền ở các lần khởi động khác.
+- Quyền được coi là bị chặn khi tắt thông báo của app **hoặc** tắt riêng channel cảnh báo.
+- `POST_NOTIFICATIONS` do plugin `firebase_messaging` khai báo trong manifest hợp nhất; không lặp lại trong manifest app.
+- `android/gradle.properties` thêm `kotlin.incremental=false`: pub cache (ổ C:) và project (ổ E:) khác ổ làm Kotlin incremental cache lỗi khi build plugin Kotlin trên Windows.
+
+**Đã kiểm chứng tự động:** `flutter analyze` sạch; `flutter test` 75/75 (25 test mới trong `test/push_notification_test.dart`); `flutter build apk --debug` và `--release` (R8) thành công với AGP 9.3.1 + `com.google.gms.google-services` 4.6.0.
 
 **Tài liệu nền:** [Firebase Flutter setup](https://firebase.google.com/docs/flutter/setup), [Firebase topic subscriptions](https://firebase.google.com/docs/cloud-messaging/manage-topic-subscriptions), [Flutter receive messages](https://firebase.google.com/docs/cloud-messaging/flutter/receive-messages), [Android notification channels](https://developer.android.com/develop/ui/views/notifications/channels), [Android notification permission](https://developer.android.com/develop/ui/views/notifications/notification-permission).

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Channel ID phải khớp PushConstants.androidChannelId (Dart). Không đổi sau khi phát hành:
+         Android không cho app tự đổi importance/âm thanh của channel đã tạo. -->
+    <string name="push_alert_channel_id" translatable="false">adht_weather_alerts</string>
+    <string name="push_alert_channel_name">Cảnh báo thời tiết</string>
+    <string name="push_alert_channel_description">Cảnh báo khi trạm quan trắc vượt ngưỡng nhiệt độ, độ ẩm, gió, mưa hoặc lỗi cảm biến.</string>
+    <color name="push_alert_accent">#0369A1</color>
+</resources>
