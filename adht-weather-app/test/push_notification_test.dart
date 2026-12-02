@@ -17,8 +17,9 @@ import 'package:weather_monitoring/providers/station_catalogue_provider.dart';
 import 'package:weather_monitoring/providers/weather_dashboard_provider.dart';
 import 'package:weather_monitoring/providers/weather_dashboard_state.dart';
 import 'package:weather_monitoring/views/screens/settings_screen.dart';
-import 'package:weather_monitoring/views/widgets/common/push_alert_banner.dart';
 import 'package:weather_monitoring/views/widgets/common/push_notification_host.dart';
+import 'package:weather_monitoring/views/widgets/push/push_alert_bell.dart';
+import 'package:weather_monitoring/views/widgets/push/push_alert_toast.dart';
 import 'package:weather_monitoring/views/widgets/settings/push_notification_settings_card.dart';
 
 PushAlertMessage _alert(String? id, {String? deviceId, String type = 'HIGH_TEMP'}) {
@@ -188,25 +189,45 @@ void main() {
       expect(service.subscribeCalls, 2);
     });
 
-    test('tin foreground: hiện tin mới nhất, bỏ tin trùng messageId, không gộp tin khác ID', () async {
+    test('tin foreground: toast tin mới nhất, đếm chưa xem, bỏ tin trùng messageId', () async {
       final service = _FakePushService();
       final controller = _controller(service, _FakePushStorage(true));
       await controller.initialize();
 
       service.foreground.add(_alert('a', deviceId: 'adht_weather_01'));
       await pumpEventQueue();
-      expect(controller.state.latestAlert?.messageId, 'a');
+      expect(controller.state.toastAlert?.messageId, 'a');
+      expect(controller.state.unreadCount, 1);
 
-      controller.dismissAlert();
+      controller.dismissToast();
       service.foreground.add(_alert('a', deviceId: 'adht_weather_01'));
       await pumpEventQueue();
-      expect(controller.state.latestAlert, isNull, reason: 'trùng messageId không hiện lại');
+      expect(controller.state.toastAlert, isNull, reason: 'trùng messageId không hiện lại');
+      expect(controller.state.recentAlerts, hasLength(1));
 
       service.foreground.add(_alert('b', deviceId: 'adht_weather_01'));
       service.foreground.add(_alert('c', deviceId: 'adht_weather_02'));
       await pumpEventQueue();
-      expect(controller.state.latestAlert?.messageId, 'c');
+      expect(controller.state.toastAlert?.messageId, 'c');
+      expect(controller.state.recentAlerts.map((a) => a.messageId), ['c', 'b', 'a']);
+      expect(controller.state.unreadCount, 3);
       expect(controller.state.pendingOpen, isNull, reason: 'tin foreground không tự điều hướng');
+
+      controller.markAllRead();
+      expect(controller.state.unreadCount, 0);
+      expect(controller.state.recentAlerts, hasLength(3), reason: 'đã xem vẫn giữ trong danh sách');
+    });
+
+    test('danh sách tin trong phiên giới hạn số lượng', () async {
+      final service = _FakePushService();
+      final controller = _controller(service, _FakePushStorage(true));
+      await controller.initialize();
+      for (var i = 0; i < PushNotificationState.maxRecentAlerts + 5; i++) {
+        service.foreground.add(_alert('m$i'));
+      }
+      await pumpEventQueue();
+      expect(controller.state.recentAlerts, hasLength(PushNotificationState.maxRecentAlerts));
+      expect(controller.state.recentAlerts.first.messageId, 'm${PushNotificationState.maxRecentAlerts + 4}');
     });
 
     test('đã tắt nhận cảnh báo: bỏ qua tin foreground còn sót', () async {
@@ -215,7 +236,8 @@ void main() {
       await controller.initialize();
       service.foreground.add(_alert('x'));
       await pumpEventQueue();
-      expect(controller.state.latestAlert, isNull);
+      expect(controller.state.toastAlert, isNull);
+      expect(controller.state.recentAlerts, isEmpty);
     });
 
     test('chạm notification (nền và lúc khởi động) tạo yêu cầu điều hướng một lần', () async {
@@ -231,7 +253,9 @@ void main() {
       await pumpEventQueue();
       expect(controller.takePendingOpen()?.messageId, 'tap');
       expect(controller.takePendingOpen(), isNull);
-      expect(controller.state.latestAlert?.messageId, 'tap');
+      expect(controller.state.recentAlerts.first.messageId, 'tap');
+      expect(controller.state.toastAlert, isNull, reason: 'đã thấy ở khay thông báo, không toast lại');
+      expect(controller.state.unreadCount, 0);
     });
   });
 
@@ -266,8 +290,12 @@ void main() {
     });
   });
 
-  group('PushAlertBannerSlot', () {
-    Future<ProviderContainer> pumpSlot(WidgetTester tester, _FakePushService service) async {
+  group('Toast nổi & chuông cảnh báo', () {
+    Future<ProviderContainer> pumpPushUi(
+      WidgetTester tester,
+      _FakePushService service, {
+      bool initialize = true,
+    }) async {
       final container = ProviderContainer(
         overrides: [
           pushNotificationServiceProvider.overrideWithValue(service),
@@ -279,41 +307,90 @@ void main() {
       await tester.pumpWidget(
         UncontrolledProviderScope(
           container: container,
-          child: const MaterialApp(home: Scaffold(body: PushAlertBannerSlot())),
+          child: MaterialApp(
+            home: Scaffold(
+              appBar: AppBar(actions: const [PushAlertBellButton()]),
+              body: const Stack(
+                children: [
+                  Center(child: Text('Nội dung Dashboard')),
+                  PushAlertToastOverlay(),
+                ],
+              ),
+            ),
+          ),
         ),
       );
-      await container.read(pushNotificationProvider.notifier).initialize();
+      if (initialize) await container.read(pushNotificationProvider.notifier).initialize();
+      await tester.pump();
       return container;
     }
 
-    testWidgets('ẩn khi chưa có tin; hiện tên trạm, nút xem trạm khác và đóng được', (tester) async {
+    testWidgets('nền tảng không hỗ trợ: không có nút chuông', (tester) async {
+      await pumpPushUi(tester, _FakePushService(supported: false), initialize: false);
+      expect(find.byType(PushAlertBellButton), findsOneWidget);
+      expect(find.byType(IconButton), findsNothing);
+    });
+
+    testWidgets('toast nổi đè nội dung, giờ 24h, ẩn khi chạm; chuông có chấm đỏ', (tester) async {
       final service = _FakePushService();
-      final container = await pumpSlot(tester, service);
-      expect(find.byType(PushAlertBanner), findsNothing);
+      await pumpPushUi(tester, service);
+      final contentPos = tester.getTopLeft(find.text('Nội dung Dashboard'));
+      expect(find.byType(PushAlertToast), findsNothing);
+      expect(tester.widget<Badge>(find.byType(Badge)).isLabelVisible, isFalse);
 
       service.foreground.add(_alert('m1', deviceId: 'adht_weather_02'));
       await tester.pumpAndSettle();
-      expect(find.text('Cảnh báo nhiệt độ cao'), findsOneWidget);
-      expect(find.textContaining('Trạm IoT 02'), findsOneWidget);
-      expect(find.textContaining('Nhận lúc 09:30'), findsOneWidget, reason: 'giờ 24h như phần còn lại của app');
+      expect(find.byType(PushAlertToast), findsOneWidget);
+      expect(find.text('09:30'), findsOneWidget, reason: 'giờ 24h như phần còn lại của app');
+      expect(tester.getTopLeft(find.text('Nội dung Dashboard')), contentPos, reason: 'không đẩy layout');
+      expect(tester.widget<Badge>(find.byType(Badge)).isLabelVisible, isTrue);
 
-      await tester.tap(find.text('Xem trạm này'));
+      await tester.tap(find.byType(PushAlertToast));
       await tester.pumpAndSettle();
-      expect(container.read(selectedDeviceIdProvider), 'adht_weather_02');
-      expect(find.text('Xem trạm này'), findsNothing, reason: 'đang xem đúng trạm');
-
-      await tester.tap(find.byTooltip('Đóng thông báo'));
-      await tester.pumpAndSettle();
-      expect(find.byType(PushAlertBanner), findsNothing);
+      expect(find.byType(PushAlertToast), findsNothing);
+      expect(tester.widget<Badge>(find.byType(Badge)).isLabelVisible, isTrue,
+          reason: 'ẩn toast không coi là đã xem danh sách');
     });
 
-    testWidgets('tin thử không có device_id: hiện banner, không có nút chuyển trạm', (tester) async {
+    testWidgets('toast tự ẩn sau thời gian chờ', (tester) async {
       final service = _FakePushService();
-      await pumpSlot(tester, service);
-      service.foreground.add(PushAlertMessage.fromPayload(messageId: 't', title: 'Test', body: 'Xin chào'));
+      await pumpPushUi(tester, service);
+      service.foreground.add(_alert('m1'));
       await tester.pumpAndSettle();
-      expect(find.text('Test'), findsOneWidget);
-      expect(find.text('Xem trạm này'), findsNothing);
+      expect(find.byType(PushAlertToast), findsOneWidget);
+
+      await tester.pump(PushAlertToastOverlay.autoHideAfter + const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.byType(PushAlertToast), findsNothing);
+    });
+
+    testWidgets('bấm chuông: xem danh sách, tắt chấm đỏ, chuyển trạm và xóa hết', (tester) async {
+      final service = _FakePushService();
+      final container = await pumpPushUi(tester, service);
+      service.foreground.add(_alert('m1', deviceId: 'adht_weather_02'));
+      service.foreground.add(PushAlertMessage.fromPayload(messageId: 't', title: 'Tin thử', body: 'Không có data'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byType(PushAlertBellButton));
+      await tester.pumpAndSettle();
+      expect(find.text('Cảnh báo vừa nhận'), findsOneWidget);
+      expect(find.byType(PushAlertTile), findsNWidgets(2));
+      expect(find.byType(PushAlertToast), findsNothing, reason: 'mở danh sách thì ẩn toast');
+      expect(find.textContaining('Trạm IoT 02'), findsOneWidget);
+      expect(find.text('Xem trạm'), findsOneWidget, reason: 'tin thử không có trạm thì không có nút');
+      expect(container.read(pushNotificationProvider).unreadCount, 0);
+
+      await tester.tap(find.text('Xem trạm'));
+      await tester.pumpAndSettle();
+      expect(container.read(selectedDeviceIdProvider), 'adht_weather_02');
+      expect(find.text('Cảnh báo vừa nhận'), findsNothing);
+
+      await tester.tap(find.byType(PushAlertBellButton));
+      await tester.pumpAndSettle();
+      expect(find.text('Xem trạm'), findsNothing, reason: 'đang xem đúng trạm');
+      await tester.tap(find.text('Xóa hết'));
+      await tester.pumpAndSettle();
+      expect(find.text('Chưa có cảnh báo nào.'), findsOneWidget);
     });
   });
 

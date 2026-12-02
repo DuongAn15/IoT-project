@@ -88,14 +88,15 @@ Banner trong app là **thông báo vừa nhận**, không phải trạng thái c
 | `lib/data/network/push_notification_service.dart` | Interface + bản no-op |
 | `lib/data/network/firebase_push_notification_service.dart` | FCM + MethodChannel `adht_weather/notifications` |
 | `lib/data/storage/push_preferences_storage.dart` | Lưu lựa chọn (shared_preferences, khởi tạo lười) |
-| `lib/providers/push_notification_provider.dart` | Vòng đời: subscribe mỗi lần khởi động/đổi token, timeout 20s → `failed` và thử lại khi `resumed`; banner; yêu cầu điều hướng; chống xử lý lặp theo `messageId` |
+| `lib/providers/push_notification_provider.dart` | Vòng đời: subscribe mỗi lần khởi động/đổi token, timeout 20s → `failed` và thử lại khi `resumed`; toast, danh sách tin trong phiên (tối đa 20, chỉ trong bộ nhớ) và số tin chưa xem; yêu cầu điều hướng; chống xử lý lặp theo `messageId` |
 | `lib/views/widgets/common/push_notification_host.dart` | Ở `MaterialApp.builder`: khởi tạo, kiểm tra quyền khi `resumed`, hộp thoại hỏi lần đầu, chạm notification → `popUntil` về Dashboard + chọn trạm nếu có trong catalogue (ngược lại refresh trạm hiện tại) |
-| `lib/views/widgets/common/push_alert_banner.dart` | Banner trên Dashboard |
+| `lib/views/widgets/push/push_alert_toast.dart` | Toast nổi (đặt trong `PushNotificationHost`, phủ mọi màn hình): không đẩy layout, ẩn khi chạm/vuốt lên/sau 8s |
+| `lib/views/widgets/push/push_alert_bell.dart` | Nút chuông ở header Dashboard (chấm đỏ khi có tin chưa xem) + bottom sheet "Cảnh báo vừa nhận" với nút "Xem trạm" |
 | `lib/views/widgets/settings/push_notification_settings_card.dart` | Mục "Thông báo trên điện thoại" trong Settings |
 | `android/.../MainActivity.kt`, `res/values/push_notifications.xml`, `res/drawable/ic_stat_weather_alert.xml`, `AndroidManifest.xml` | Channel `adht_weather_alerts` (IMPORTANCE_HIGH), small icon đơn sắc, màu, mở cài đặt thông báo, kiểm tra channel bị tắt |
 
 **Khác so với đề xuất ban đầu**
-- Banner hiện cho **mọi trạm** (kèm tên trạm và nút "Xem trạm này" khi khác trạm đang xem) thay vì ẩn tin của trạm khác: ở foreground Android không hiện notification hệ thống, nên ẩn banner sẽ làm mất cảnh báo.
+- Thay banner trong Dashboard bằng **toast nổi + chuông có chấm đỏ** (03/12/2026, theo góp ý UI: banner chiếm chỗ và đẩy thẻ số đo xuống). Toast/danh sách hiện tin của **mọi trạm** (kèm tên trạm, nút "Xem trạm" khi khác trạm đang xem): ở foreground Android không hiện notification hệ thống, nên lọc theo trạm sẽ làm mất cảnh báo. Danh sách chỉ là tin trong phiên, không phải lịch sử bền vững.
 - Thêm hộp thoại hỏi một lần lúc mở app (giải thích mục đích trước popup quyền Android 13+). "Để sau" lưu `false`; đóng hộp thoại không chọn thì hỏi lại lần mở sau. App không tự xin quyền ở các lần khởi động khác.
 - Quyền được coi là bị chặn khi tắt thông báo của app **hoặc** tắt riêng channel cảnh báo.
 - `POST_NOTIFICATIONS` do plugin `firebase_messaging` khai báo trong manifest hợp nhất; không lặp lại trong manifest app.
@@ -105,7 +106,7 @@ Banner trong app là **thông báo vừa nhận**, không phải trạng thái c
 
 **Đã thử trên emulator Android 16 (API 36, Google Play), 02/12/2026** — gửi tin tới topic bằng Firebase Admin, cùng định dạng `sendAlert` của backend:
 - Lần đầu: hộp thoại giải thích → popup quyền Android → Settings báo "Đang nhận cảnh báo từ tất cả các trạm" (đăng ký topic thành công).
-- App mở: banner thay bằng tin mới, icon theo `alert_type`, nút "Xem trạm này"; **không** có notification hệ thống.
+- App mở: toast nổi (không đẩy thẻ số đo), icon theo `alert_type`, tự ẩn; chuông hiện chấm đỏ, bấm mở danh sách có nút "Xem trạm"; **không** có notification hệ thống.
 - App ở nền: heads-up với small icon đơn sắc + màu app, một notification duy nhất; chạm → mở Dashboard đúng trạm `device_id`.
 - App đã bị kill (`am kill`): vẫn nhận notification; chạm → khởi động nguội vào đúng trạm (qua `getInitialMessage`), không hỏi lại opt-in.
 - Chưa thử: từ chối quyền trên máy thật, Android < 13, thiết bị thật (canary) và cảnh báo thật do backend sinh ra.
