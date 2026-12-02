@@ -9,6 +9,7 @@ import '../../../providers/device_settings_provider.dart';
 import '../../../providers/push_notification_provider.dart';
 import '../../../providers/station_catalogue_provider.dart';
 import '../../../providers/weather_dashboard_provider.dart';
+import '../push/push_alert_toast.dart';
 
 /// Đặt ở `MaterialApp.builder`: khởi tạo FCM một lần ở tầng app root, độc lập với
 /// WebSocket/live lease của Dashboard; kiểm tra lại quyền khi app quay lại foreground;
@@ -109,7 +110,14 @@ class _PushNotificationHostState extends ConsumerState<PushNotificationHost>
   }
 
   @override
-  Widget build(BuildContext context) => widget.child;
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        widget.child,
+        const PushAlertToastOverlay(),
+      ],
+    );
+  }
 }
 
 /// Giải thích mục đích trước khi Android hiện popup xin quyền.

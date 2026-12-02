@@ -15,6 +15,9 @@ class AppHeaderBar extends StatelessWidget {
   final VoidCallback? onThemeToggle;
   final bool isDark;
 
+  /// Nút bổ sung đặt trước nút đổi Theme (vd. chuông cảnh báo đẩy).
+  final List<Widget> extraActions;
+
   const AppHeaderBar({
     super.key,
     required this.stationName,
@@ -24,6 +27,7 @@ class AppHeaderBar extends StatelessWidget {
     this.onSettingsTap,
     this.onThemeToggle,
     this.isDark = false,
+    this.extraActions = const [],
   });
 
   @override
@@ -106,6 +110,7 @@ class AppHeaderBar extends StatelessWidget {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  ...extraActions,
                   if (onThemeToggle != null)
                     IconButton(
                       onPressed: onThemeToggle,

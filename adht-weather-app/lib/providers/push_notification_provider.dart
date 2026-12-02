@@ -36,11 +36,20 @@ class PushNotificationState {
   final PushPermissionStatus permission;
   final PushSubscriptionStatus subscription;
 
-  /// Thông báo vừa nhận để hiện banner trong Dashboard (không phải trạng thái cảnh báo hiện tại).
-  final PushAlertMessage? latestAlert;
+  /// Tin nhận trong phiên này (mới nhất trước, tối đa [maxRecentAlerts]); chỉ giữ trong bộ nhớ,
+  /// không phải lịch sử cảnh báo hay trạng thái cảnh báo hiện tại của trạm.
+  final List<PushAlertMessage> recentAlerts;
+
+  /// Số tin foreground chưa xem (chấm đỏ trên chuông).
+  final int unreadCount;
+
+  /// Tin đang hiện toast nổi; `null` khi không có toast.
+  final PushAlertMessage? toastAlert;
 
   /// Notification người dùng vừa chạm, chờ tầng UI điều hướng tới Dashboard/trạm.
   final PushAlertMessage? pendingOpen;
+
+  static const int maxRecentAlerts = 20;
 
   const PushNotificationState({
     required this.supported,
@@ -48,7 +57,9 @@ class PushNotificationState {
     this.enabled,
     this.permission = PushPermissionStatus.unknown,
     this.subscription = PushSubscriptionStatus.idle,
-    this.latestAlert,
+    this.recentAlerts = const [],
+    this.unreadCount = 0,
+    this.toastAlert,
     this.pendingOpen,
   });
 
@@ -64,9 +75,11 @@ class PushNotificationState {
     bool? enabled,
     PushPermissionStatus? permission,
     PushSubscriptionStatus? subscription,
-    PushAlertMessage? latestAlert,
+    List<PushAlertMessage>? recentAlerts,
+    int? unreadCount,
+    PushAlertMessage? toastAlert,
     PushAlertMessage? pendingOpen,
-    bool clearLatestAlert = false,
+    bool clearToast = false,
     bool clearPendingOpen = false,
   }) {
     return PushNotificationState(
@@ -75,7 +88,9 @@ class PushNotificationState {
       enabled: enabled ?? this.enabled,
       permission: permission ?? this.permission,
       subscription: subscription ?? this.subscription,
-      latestAlert: clearLatestAlert ? null : (latestAlert ?? this.latestAlert),
+      recentAlerts: recentAlerts ?? this.recentAlerts,
+      unreadCount: unreadCount ?? this.unreadCount,
+      toastAlert: clearToast ? null : (toastAlert ?? this.toastAlert),
       pendingOpen: clearPendingOpen ? null : (pendingOpen ?? this.pendingOpen),
     );
   }
@@ -164,8 +179,17 @@ class PushNotificationController extends StateNotifier<PushNotificationState> {
 
   Future<bool> openSystemSettings() => _service.openNotificationSettings();
 
-  void dismissAlert() {
-    if (state.latestAlert != null) state = state.copyWith(clearLatestAlert: true);
+  void dismissToast() {
+    if (state.toastAlert != null) state = state.copyWith(clearToast: true);
+  }
+
+  /// Gọi khi người dùng mở danh sách tin (chuông) → tắt chấm đỏ.
+  void markAllRead() {
+    if (state.unreadCount != 0) state = state.copyWith(unreadCount: 0);
+  }
+
+  void clearRecentAlerts() {
+    state = state.copyWith(recentAlerts: const [], unreadCount: 0, clearToast: true);
   }
 
   /// UI lấy yêu cầu điều hướng ra để xử lý đúng một lần.
@@ -201,12 +225,23 @@ class PushNotificationController extends StateNotifier<PushNotificationState> {
   void _onForegroundMessage(PushAlertMessage message) {
     if (!mounted || state.enabled == false) return;
     if (!_markSeen(_seenForegroundIds, message)) return;
-    state = state.copyWith(latestAlert: message);
+    state = state.copyWith(
+      recentAlerts: _prepend(message),
+      unreadCount: state.unreadCount + 1,
+      toastAlert: message,
+    );
   }
 
+  /// Tin người dùng đã chạm từ khay thông báo: đưa vào danh sách (đã xem), không hiện toast.
   void _onMessageOpened(PushAlertMessage message) {
     if (!mounted || !_markSeen(_seenOpenedIds, message)) return;
-    state = state.copyWith(latestAlert: message, pendingOpen: message);
+    state = state.copyWith(recentAlerts: _prepend(message), pendingOpen: message);
+  }
+
+  List<PushAlertMessage> _prepend(PushAlertMessage message) {
+    return [message, ...state.recentAlerts]
+        .take(PushNotificationState.maxRecentAlerts)
+        .toList(growable: false);
   }
 
   /// `false` nếu message đã được xử lý (cùng messageId). Không gộp tin khác ID dù trùng nội dung.
