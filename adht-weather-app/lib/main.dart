@@ -51,7 +51,7 @@ class _WeatherMonitoringAppState extends ConsumerState<WeatherMonitoringApp> {
     final themeMode = ref.watch(themeModeProvider);
 
     return MaterialApp(
-      title: 'Weather Monitoring',
+      title: 'ADHT Weather',
       debugShowCheckedModeBanner: false,
       navigatorKey: _navigatorKey,
       theme: AppTheme.lightTheme,
