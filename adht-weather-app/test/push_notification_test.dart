@@ -146,15 +146,94 @@ void main() {
       expect(controller.state.enabled, isTrue);
       expect(controller.state.permission, PushPermissionStatus.denied);
       expect(controller.state.isReceiving, isFalse);
+      expect(service.subscribeCalls, 0);
+
+      service.foreground.add(_alert('blocked'));
+      await pumpEventQueue();
+      expect(controller.state.toastAlert, isNull);
+      expect(controller.state.recentAlerts, isEmpty);
     });
 
-    test('quyền đổi bên ngoài app được cập nhật khi resumed', () async {
+    test('chặn rồi cấp lại quyền Android cập nhật topic và toast khi resumed', () async {
       final service = _FakePushService();
       final controller = _controller(service, _FakePushStorage(true));
       await controller.initialize();
+      service.foreground.add(_alert('before-block'));
+      await pumpEventQueue();
+      expect(controller.state.toastAlert?.messageId, 'before-block');
+
+      final checkingPermission = Completer<PushPermissionStatus>();
+      service.permissionGate = checkingPermission;
+      final resuming = controller.onAppResumed();
+      service.foreground.add(_alert('during-permission-check'));
+      await pumpEventQueue();
+      expect(controller.state.toastAlert?.messageId, 'before-block');
+
       service.permission = PushPermissionStatus.denied;
-      await controller.onAppResumed();
+      checkingPermission.complete(service.permission);
+      await resuming;
+      service.permissionGate = null;
       expect(controller.state.permission, PushPermissionStatus.denied);
+      expect(controller.state.enabled, isTrue);
+      expect(service.unsubscribeCalls, 1);
+      expect(controller.state.toastAlert, isNull);
+
+      service.permission = PushPermissionStatus.granted;
+      await controller.onAppResumed();
+      expect(service.subscribeCalls, 2);
+      expect(service.requestCalls, 0);
+      expect(controller.state.isReceiving, isTrue);
+
+      service.foreground.add(_alert('after-grant'));
+      await pumpEventQueue();
+      expect(controller.state.toastAlert?.messageId, 'after-grant');
+      expect(controller.state.recentAlerts.map((alert) => alert.messageId), [
+        'after-grant',
+        'before-block',
+      ]);
+    });
+
+    test('tắt khi mất mạng: báo chờ hủy, cho thử lại rồi mới xác nhận đã tắt', () async {
+      final service = _FakePushService();
+      final storage = _FakePushStorage(true);
+      final controller = _controller(service, storage);
+      await controller.initialize();
+
+      service.unsubscribeError = Exception('offline');
+      final disabling = controller.setEnabled(false);
+      expect(PushSettingsStatus.from(controller.state).message, contains('Đang chờ hủy'));
+      await disabling;
+      expect(storage.value, isFalse);
+      expect(controller.state.subscription, PushSubscriptionStatus.failed);
+      expect(PushSettingsStatus.from(controller.state).action, PushSettingsAction.retry);
+      expect(PushSettingsStatus.from(controller.state).message, contains('Chưa hủy'));
+
+      service.unsubscribeError = null;
+      await controller.retrySync();
+      expect(service.unsubscribeCalls, 2);
+      expect(service.subscribeCalls, 1);
+      expect(controller.state.subscription, PushSubscriptionStatus.unsubscribed);
+      expect(PushSettingsStatus.from(controller.state).message, contains('Đang tắt'));
+    });
+
+    test('chặn quyền khi subscribe đang chạy: hủy sau khi yêu cầu trước hoàn tất', () async {
+      final gate = Completer<void>();
+      final service = _FakePushService()..subscribeGate = gate;
+      final controller = _controller(service, _FakePushStorage(true));
+      final initializing = controller.initialize();
+      await pumpEventQueue();
+      expect(service.subscribeCalls, 1);
+
+      service.permission = PushPermissionStatus.denied;
+      final resuming = controller.onAppResumed();
+      await pumpEventQueue();
+      expect(service.unsubscribeCalls, 0);
+      expect(controller.state.isReceiving, isFalse);
+
+      gate.complete();
+      await Future.wait([initializing, resuming]);
+      expect(service.unsubscribeCalls, 1);
+      expect(controller.state.subscription, PushSubscriptionStatus.unsubscribed);
     });
 
     test('mất mạng khi đăng ký → failed, thử lại khi resumed thì thành công', () async {
@@ -276,7 +355,11 @@ void main() {
 
     test('diễn giải đúng từng trạng thái', () {
       expect(PushSettingsStatus.from(s(supported: false)).message, contains('Android'));
-      expect(PushSettingsStatus.from(s(enabled: false)).message, contains('Đang tắt'));
+      expect(
+        PushSettingsStatus.from(s(enabled: false, subscription: PushSubscriptionStatus.unsubscribed))
+            .message,
+        contains('Đang tắt'),
+      );
       expect(PushSettingsStatus.from(s(enabled: null)).message, contains('Đang tắt'));
       expect(
         PushSettingsStatus.from(s(permission: PushPermissionStatus.denied)).action,
@@ -350,6 +433,24 @@ void main() {
       expect(find.byType(PushAlertToast), findsNothing);
       expect(tester.widget<Badge>(find.byType(Badge)).isLabelVisible, isTrue,
           reason: 'ẩn toast không coi là đã xem danh sách');
+    });
+
+    testWidgets('vuốt toast cũ giữ toast mới và bộ đếm tự ẩn của nó', (tester) async {
+      final service = _FakePushService();
+      final container = await pumpPushUi(tester, service);
+      service.foreground.add(_alert('old'));
+      await tester.pumpAndSettle();
+
+      await tester.fling(find.byType(PushAlertToast), const Offset(0, -90), 800);
+      await tester.pump(const Duration(milliseconds: 180));
+      service.foreground.add(_alert('new'));
+      await tester.pumpAndSettle();
+
+      expect(container.read(pushNotificationProvider).toastAlert?.messageId, 'new');
+      expect(find.byType(PushAlertToast), findsOneWidget);
+      await tester.pump(PushAlertToastOverlay.autoHideAfter);
+      await tester.pumpAndSettle();
+      expect(find.byType(PushAlertToast), findsNothing);
     });
 
     testWidgets('toast tự ẩn sau thời gian chờ', (tester) async {
@@ -556,7 +657,9 @@ class _FakePushService implements PushNotificationService {
   PushPermissionStatus permission = PushPermissionStatus.granted;
   PushPermissionStatus permissionAfterRequest = PushPermissionStatus.granted;
   Object? subscribeError;
+  Object? unsubscribeError;
   Completer<void>? subscribeGate;
+  Completer<PushPermissionStatus>? permissionGate;
   PushAlertMessage? initialMessage;
   int requestCalls = 0;
   int subscribeCalls = 0;
@@ -571,7 +674,11 @@ class _FakePushService implements PushNotificationService {
   bool get isSupported => supported;
 
   @override
-  Future<PushPermissionStatus> getPermissionStatus() async => permission;
+  Future<PushPermissionStatus> getPermissionStatus() async {
+    final gate = permissionGate;
+    if (gate != null) return gate.future;
+    return permission;
+  }
 
   @override
   Future<PushPermissionStatus> requestPermission() async {
@@ -588,7 +695,10 @@ class _FakePushService implements PushNotificationService {
   }
 
   @override
-  Future<void> unsubscribe() async => unsubscribeCalls++;
+  Future<void> unsubscribe() async {
+    unsubscribeCalls++;
+    if (unsubscribeError != null) throw unsubscribeError!;
+  }
 
   @override
   Stream<PushAlertMessage> get onForegroundMessage => foreground.stream;

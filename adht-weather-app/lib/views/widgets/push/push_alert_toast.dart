@@ -29,9 +29,8 @@ class _PushAlertToastOverlayState extends ConsumerState<PushAlertToastOverlay> {
     super.dispose();
   }
 
-  void _dismiss() {
-    _hideTimer?.cancel();
-    ref.read(pushNotificationProvider.notifier).dismissToast();
+  void _dismiss(PushAlertMessage alert) {
+    ref.read(pushNotificationProvider.notifier).dismissToast(expectedAlert: alert);
   }
 
   @override
@@ -40,7 +39,9 @@ class _PushAlertToastOverlayState extends ConsumerState<PushAlertToastOverlay> {
       pushNotificationProvider.select((s) => s.toastAlert),
       (_, next) {
         _hideTimer?.cancel();
-        if (next != null) _hideTimer = Timer(PushAlertToastOverlay.autoHideAfter, _dismiss);
+        if (next != null) {
+          _hideTimer = Timer(PushAlertToastOverlay.autoHideAfter, () => _dismiss(next));
+        }
       },
     );
     final alert = ref.watch(pushNotificationProvider.select((s) => s.toastAlert));
@@ -65,10 +66,10 @@ class _PushAlertToastOverlayState extends ConsumerState<PushAlertToastOverlay> {
             child: alert == null
                 ? const SizedBox.shrink()
                 : Dismissible(
-                    key: ValueKey(alert.messageId ?? alert.receivedAt),
+                    key: ObjectKey(alert),
                     direction: DismissDirection.up,
-                    onDismissed: (_) => _dismiss(),
-                    child: PushAlertToast(alert: alert, onTap: _dismiss),
+                    onDismissed: (_) => _dismiss(alert),
+                    child: PushAlertToast(alert: alert, onTap: () => _dismiss(alert)),
                   ),
           ),
         ),

@@ -63,10 +63,11 @@ class PushNotificationState {
     this.pendingOpen,
   });
 
+  bool get allowsPush =>
+      enabled == true && permission == PushPermissionStatus.granted;
+
   bool get isReceiving =>
-      enabled == true &&
-      permission == PushPermissionStatus.granted &&
-      subscription == PushSubscriptionStatus.subscribed;
+      allowsPush && subscription == PushSubscriptionStatus.subscribed;
 
   bool get shouldPromptOptIn => supported && initialized && enabled == null;
 
@@ -115,7 +116,10 @@ class PushNotificationController extends StateNotifier<PushNotificationState> {
   final Set<String> _seenForegroundIds = {};
   final Set<String> _seenOpenedIds = {};
   bool _initStarted = false;
+  bool _changingPreference = false;
+  Future<PushPermissionStatus>? _permissionCheck;
   int _syncGeneration = 0;
+  Future<void> _topicSync = Future<void>.value();
 
   /// Gọi một lần sau frame đầu tiên. Không tự hiện popup quyền.
   Future<void> initialize() async {
@@ -146,41 +150,75 @@ class PushNotificationController extends StateNotifier<PushNotificationState> {
     await _syncTopic();
   }
 
-  /// App quay lại foreground: quyền có thể đã bị đổi trong cài đặt Android; thử lại đăng ký lỗi.
+  /// Đồng bộ lại khi quyền Android thay đổi hoặc lần đăng ký/hủy trước đó thất bại.
   Future<void> onAppResumed() async {
-    if (!state.initialized) return;
-    final permission = await _safePermissionStatus();
-    if (!mounted) return;
-    state = state.copyWith(permission: permission);
-    if (state.subscription == PushSubscriptionStatus.failed) {
+    if (!state.initialized || _changingPreference) return;
+    final check = _safePermissionStatus();
+    _permissionCheck = check;
+    final permission = await check;
+    if (!mounted || !identical(check, _permissionCheck)) return;
+    _permissionCheck = null;
+
+    final permissionChanged = state.permission != permission;
+    state = state.copyWith(
+      permission: permission,
+      clearToast: permission != PushPermissionStatus.granted,
+    );
+    if (state.subscription == PushSubscriptionStatus.failed ||
+        (state.enabled == true && permissionChanged)) {
       await _syncTopic();
     }
   }
 
   /// Người dùng bật/tắt nhận cảnh báo trên điện thoại này.
   Future<void> setEnabled(bool enabled) async {
-    if (!state.supported) return;
+    if (!state.supported || !state.initialized || _changingPreference) return;
+    _changingPreference = true;
+    _permissionCheck = null;
+    ++_syncGeneration;
+    state = state.copyWith(
+      enabled: enabled,
+      permission: enabled ? PushPermissionStatus.unknown : null,
+      subscription: PushSubscriptionStatus.syncing,
+      clearToast: true,
+    );
     try {
-      await _storage.writeEnabled(enabled);
-    } catch (e) {
-      dev.log('Không lưu được tùy chọn push: ${e.runtimeType}');
+      try {
+        await _storage.writeEnabled(enabled);
+      } catch (e) {
+        dev.log('Không lưu được tùy chọn push: ${e.runtimeType}');
+      }
+      if (enabled && mounted) {
+        final permission = await _safeRequestPermission();
+        if (mounted) {
+          state = state.copyWith(
+            permission: permission,
+            clearToast: permission != PushPermissionStatus.granted,
+          );
+        }
+      }
+    } finally {
+      _changingPreference = false;
     }
-    if (!mounted) return;
-    state = state.copyWith(enabled: enabled, initialized: true);
-    if (enabled) {
-      final permission = await _safeRequestPermission();
-      if (!mounted) return;
-      state = state.copyWith(permission: permission);
-    }
-    await _syncTopic();
+    if (mounted) await _syncTopic();
   }
 
-  Future<void> retrySync() => _syncTopic();
+  Future<void> retrySync() {
+    if (state.enabled == true &&
+        state.permission == PushPermissionStatus.unknown) {
+      return onAppResumed();
+    }
+    return _syncTopic();
+  }
 
   Future<bool> openSystemSettings() => _service.openNotificationSettings();
 
-  void dismissToast() {
-    if (state.toastAlert != null) state = state.copyWith(clearToast: true);
+  void dismissToast({PushAlertMessage? expectedAlert}) {
+    final current = state.toastAlert;
+    if (current != null &&
+        (expectedAlert == null || identical(current, expectedAlert))) {
+      state = state.copyWith(clearToast: true);
+    }
   }
 
   /// Gọi khi người dùng mở danh sách tin (chuông) → tắt chấm đỏ.
@@ -201,29 +239,42 @@ class PushNotificationController extends StateNotifier<PushNotificationState> {
 
   Future<void> _syncTopic() async {
     final enabled = state.enabled;
-    if (!state.supported || enabled == null) return;
+    if (!state.supported || enabled == null || _changingPreference) return;
     final generation = ++_syncGeneration;
-    state = state.copyWith(subscription: PushSubscriptionStatus.syncing);
-    try {
-      if (enabled) {
-        await _service.subscribe().timeout(_syncTimeout);
-      } else {
-        await _service.unsubscribe().timeout(_syncTimeout);
-      }
-      if (!mounted || generation != _syncGeneration) return;
-      state = state.copyWith(
-        subscription:
-            enabled ? PushSubscriptionStatus.subscribed : PushSubscriptionStatus.unsubscribed,
-      );
-    } catch (e) {
-      if (!mounted || generation != _syncGeneration) return;
-      dev.log('Đồng bộ topic cảnh báo thất bại: ${e.runtimeType}');
-      state = state.copyWith(subscription: PushSubscriptionStatus.failed);
+    if (enabled && state.permission == PushPermissionStatus.unknown) {
+      state = state.copyWith(subscription: PushSubscriptionStatus.idle);
+      return;
     }
+
+    final subscribe = state.allowsPush;
+    state = state.copyWith(subscription: PushSubscriptionStatus.syncing);
+    // Giữ thứ tự gửi yêu cầu tới SDK khi quyền hoặc lựa chọn đổi trong lúc đồng bộ.
+    _topicSync = _topicSync.then((_) async {
+      if (!mounted || generation != _syncGeneration) return;
+      try {
+        final operation = subscribe ? _service.subscribe() : _service.unsubscribe();
+        await operation.timeout(_syncTimeout);
+        if (!mounted || generation != _syncGeneration) return;
+        state = state.copyWith(
+          subscription: subscribe
+              ? PushSubscriptionStatus.subscribed
+              : PushSubscriptionStatus.unsubscribed,
+        );
+      } catch (e) {
+        if (!mounted || generation != _syncGeneration) return;
+        dev.log('Đồng bộ topic cảnh báo thất bại: ${e.runtimeType}');
+        state = state.copyWith(subscription: PushSubscriptionStatus.failed);
+      }
+    });
+    await _topicSync;
   }
 
-  void _onForegroundMessage(PushAlertMessage message) {
-    if (!mounted || state.enabled == false) return;
+  Future<void> _onForegroundMessage(PushAlertMessage message) async {
+    // FCM có thể chuyển tin vào foreground trước khi Android trả kết quả kiểm tra quyền.
+    while (_permissionCheck != null && mounted) {
+      await _permissionCheck;
+    }
+    if (!mounted || !state.allowsPush) return;
     if (!_markSeen(_seenForegroundIds, message)) return;
     state = state.copyWith(
       recentAlerts: _prepend(message),

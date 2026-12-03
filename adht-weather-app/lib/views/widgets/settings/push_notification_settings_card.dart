@@ -48,7 +48,9 @@ class PushNotificationSettingsCard extends ConsumerWidget {
                 style: theme.textTheme.bodySmall?.copyWith(color: status.color),
               ),
               value: state.enabled == true,
-              onChanged: (!state.supported || busy) ? null : notifier.setEnabled,
+              onChanged: (!state.supported || !state.initialized || busy)
+                  ? null
+                  : notifier.setEnabled,
             ),
             if (status.action != PushSettingsAction.none)
               Align(
@@ -66,7 +68,7 @@ class PushNotificationSettingsCard extends ConsumerWidget {
                   label: Text(
                     status.action == PushSettingsAction.openSettings
                         ? 'Mở cài đặt thông báo Android'
-                        : 'Thử đăng ký lại',
+                        : 'Thử lại',
                   ),
                 ),
               ),
@@ -103,6 +105,23 @@ class PushSettingsStatus {
         PushSettingsAction.none,
       );
     }
+    if (state.enabled == false &&
+        state.subscription != PushSubscriptionStatus.unsubscribed) {
+      if (state.subscription == PushSubscriptionStatus.failed) {
+        return const PushSettingsStatus(
+          'Chưa hủy được đăng ký. Điện thoại có thể vẫn nhận thông báo.',
+          Icons.sync_problem_rounded,
+          AppColors.warning,
+          PushSettingsAction.retry,
+        );
+      }
+      return const PushSettingsStatus(
+        'Đang chờ hủy đăng ký cảnh báo...',
+        Icons.sync_rounded,
+        AppColors.primaryLight,
+        PushSettingsAction.none,
+      );
+    }
     if (state.enabled != true) {
       return const PushSettingsStatus(
         'Đang tắt — điện thoại này sẽ không nhận cảnh báo.',
@@ -119,9 +138,26 @@ class PushSettingsStatus {
         PushSettingsAction.openSettings,
       );
     }
+    if (state.permission == PushPermissionStatus.unknown) {
+      if (state.subscription == PushSubscriptionStatus.syncing) {
+        return const PushSettingsStatus(
+          'Đang kiểm tra quyền thông báo Android...',
+          Icons.sync_rounded,
+          AppColors.primaryLight,
+          PushSettingsAction.none,
+        );
+      }
+      return const PushSettingsStatus(
+        'Chưa xác định được quyền thông báo Android.',
+        Icons.notifications_paused_rounded,
+        AppColors.warning,
+        PushSettingsAction.retry,
+      );
+    }
     switch (state.subscription) {
       case PushSubscriptionStatus.syncing:
       case PushSubscriptionStatus.idle:
+      case PushSubscriptionStatus.unsubscribed:
         return const PushSettingsStatus(
           'Đang đăng ký nhận cảnh báo...',
           Icons.sync_rounded,
@@ -136,7 +172,6 @@ class PushSettingsStatus {
           PushSettingsAction.retry,
         );
       case PushSubscriptionStatus.subscribed:
-      case PushSubscriptionStatus.unsubscribed:
         return const PushSettingsStatus(
           'Đang nhận cảnh báo từ tất cả các trạm.',
           Icons.notifications_active_rounded,
