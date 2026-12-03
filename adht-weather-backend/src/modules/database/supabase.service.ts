@@ -379,11 +379,12 @@ export class SupabaseService {
     }
   }
 
-  async getDevice(deviceId: string): Promise<Device> {
-    const { data, error } = await this.client.from('devices')
+  async getDevice(deviceId: string, signal?: AbortSignal): Promise<Device> {
+    const query = this.client.from('devices')
       .select('device_id,name,mac')
-      .eq('device_id', deviceId)
-      .maybeSingle<Device>();
+      .eq('device_id', deviceId);
+    const request = signal ? query.abortSignal(signal) : query;
+    const { data, error } = await request.maybeSingle<Device>();
     if (error) {
       this.logger.error(`Failed to fetch device: ${this.describeError(error)}`);
       throw new ServiceUnavailableException('Unable to load device');

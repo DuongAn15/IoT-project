@@ -42,6 +42,7 @@ interface StationAlertPolicy {
 const FIREBASE_APP_NAME = 'adht-weather-notifications';
 const ALERT_COOLDOWN_MS = 5 * 60 * 1000;
 const POLICY_CACHE_TTL_MS = 15 * 1000;
+const STATION_NAME_TIMEOUT_MS = 1500;
 
 @Injectable()
 export class NotificationsService implements OnModuleDestroy {
@@ -286,6 +287,20 @@ export class NotificationsService implements OnModuleDestroy {
     }
   }
 
+  private async getAlertStationName(deviceId: string): Promise<string | undefined> {
+    try {
+      const station = await this.supabaseService?.getDevice?.(
+        deviceId,
+        AbortSignal.timeout(STATION_NAME_TIMEOUT_MS),
+      );
+      const name = station?.name?.trim();
+      return name && name !== deviceId ? name : undefined;
+    } catch {
+      // Tên trạm chỉ dùng để hiển thị. Vẫn gửi cảnh báo khi không tra được tên.
+      return undefined;
+    }
+  }
+
   private async sendAlert(
     deviceId: string,
     alert: Alert,
@@ -312,11 +327,14 @@ export class NotificationsService implements OnModuleDestroy {
 
     this.alerts.set(key, { inFlight: true, source });
     try {
+      const stationName = await this.getAlertStationName(deviceId);
+      const title = stationName ? `${alert.title} · ${stationName}` : alert.title;
       const body = alert.type === 'SENSOR_FAULT'
-        ? `Trạm ${deviceId}: cảm biến DHT đang gặp sự cố hoặc dữ liệu không hợp lệ`
-        : `Trạm ${deviceId}: ${alert.value} ${alert.unit} (ngưỡng ${alert.threshold} ${alert.unit})`;
-      await this.sendPushNotification(alert.title, body, {
+        ? 'Cảm biến DHT đang gặp sự cố hoặc dữ liệu không hợp lệ.'
+        : `${alert.value} ${alert.unit} · Ngưỡng ${alert.threshold} ${alert.unit}`;
+      await this.sendPushNotification(title, body, {
         device_id: deviceId,
+        ...(stationName ? { station_name: stationName } : {}),
         alert_type: alert.type,
         value: String(alert.value),
         threshold: String(alert.threshold),

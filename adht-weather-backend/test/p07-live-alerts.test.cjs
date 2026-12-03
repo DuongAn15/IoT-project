@@ -358,6 +358,11 @@ test('NotificationsService uses per-station thresholds, suppresses DHT alerts on
   const sent = [];
   const claimedKeys = new Set();
   const supabase = {
+    async getDevice(deviceId, signal) {
+      assert.ok(signal instanceof AbortSignal);
+      if (deviceId === 'adht_weather_01') return { name: 'Trạm 01' };
+      throw new Error('Catalogue unavailable');
+    },
     async getStationThresholds(deviceId) {
       if (deviceId === 'adht_weather_01') {
         return { temp_max: 30, temp_min: 10, humi_max: 90, wind_max: 15, rain_max: 30, auto_warning: true };
@@ -415,6 +420,10 @@ test('NotificationsService uses per-station thresholds, suppresses DHT alerts on
     await svc.checkAndAlert({ device_id: 'adht_weather_01', temp: 31, humi: 70, wind_speed: 2, rain_rate: 0 });
     assert.equal(sent.length, 1);
     assert.equal(sent[0].data.alert_type, 'HIGH_TEMP');
+    assert.equal(sent[0].title, 'Cảnh báo nhiệt độ cao · Trạm 01');
+    assert.equal(sent[0].body, '31 °C · Ngưỡng 30 °C');
+    assert.equal(sent[0].data.station_name, 'Trạm 01');
+    assert.equal(sent[0].data.device_id, 'adht_weather_01');
 
     // DHT fault suppresses HIGH_TEMP/HIGH_HUMIDITY and sends SENSOR_FAULT instead
     await svc.checkAndAlert(
@@ -423,6 +432,10 @@ test('NotificationsService uses per-station thresholds, suppresses DHT alerts on
     );
     assert.equal(sent.length, 2);
     assert.equal(sent[1].data.alert_type, 'SENSOR_FAULT');
+    assert.equal(sent[1].title, 'Lỗi cảm biến trạm');
+    assert.equal(sent[1].body, 'Cảm biến DHT đang gặp sự cố hoặc dữ liệu không hợp lệ.');
+    assert.equal(sent[1].data.station_name, undefined);
+    assert.equal(sent[1].data.device_id, 'adht_weather_02');
 
     // FCM failure rolls back DB claim so immediate retry succeeds
     let shouldFail = true;
