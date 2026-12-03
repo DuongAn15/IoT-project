@@ -8,6 +8,7 @@ import '../../data/models/device_operation_model.dart';
 import '../../data/models/station_info.dart';
 import '../../providers/device_settings_provider.dart';
 import '../../providers/station_catalogue_provider.dart';
+import '../widgets/settings/push_notification_settings_card.dart';
 
 /// Màn hình Cài Đặt Trạm: Chọn Trạm, Điều Khiển Command & Cấu Hình Config
 class SettingsScreen extends ConsumerStatefulWidget {
@@ -186,6 +187,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     .reconcileActiveConfig(),
               ),
             ],
+            const SizedBox(height: AppDimensions.spaceLg),
+
+            // Mục 3: Thông báo trên điện thoại (độc lập với cảnh báo tự động của trạm)
+            _buildSectionTitle('Thông báo trên điện thoại'),
+            const SizedBox(height: AppDimensions.spaceSm),
+            const PushNotificationSettingsCard(),
             const SizedBox(height: AppDimensions.spaceXl),
           ],
         ),
@@ -529,7 +536,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               const SizedBox(height: AppDimensions.spaceSm),
               const Divider(),
 
-              // Switch Auto Alert
+              // Cảnh báo tự động theo ngưỡng của trạm
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 secondary: Container(
@@ -545,8 +552,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ),
                 ),
                 title: const Text(
-                  'Auto Alert',
+                  'Cảnh báo tự động',
                   style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                ),
+                subtitle: const Text(
+                  'Trạm này tự tạo cảnh báo theo ngưỡng đã cài.',
+                  style: TextStyle(fontSize: 12),
                 ),
                 value: configState.config.autoWarning ?? true,
                 onChanged: configState.isSaving

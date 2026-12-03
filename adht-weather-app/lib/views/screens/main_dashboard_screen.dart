@@ -15,6 +15,7 @@ import '../widgets/charts/seven_day_average_chart.dart';
 import '../widgets/common/app_header_bar.dart';
 import '../widgets/common/custom_pull_refresh.dart';
 import '../widgets/common/offline_indicator.dart';
+import '../widgets/push/push_alert_bell.dart';
 import '../widgets/common/shimmer_card_skeleton.dart';
 import '../widgets/current/hero_weather_card.dart';
 import 'history_7d_screen.dart';
@@ -111,6 +112,7 @@ class _MainDashboardScreenState extends ConsumerState<MainDashboardScreen>
                       selectedStationId: ref.watch(selectedDeviceIdProvider),
                       stations: ref.watch(stationCatalogueProvider).valueOrNull,
                       isDark: isDark,
+                      extraActions: const [PushAlertBellButton()],
                       onStationChanged: (newStationId) {
                         ref.read(weatherDashboardProvider.notifier).changeStation(newStationId);
                       },

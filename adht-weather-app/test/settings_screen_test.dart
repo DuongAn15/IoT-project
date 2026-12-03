@@ -66,14 +66,14 @@ void main() {
       expect(find.text('Buzzer'), findsOneWidget);
       expect(find.text('Reset'), findsOneWidget);
 
-      // 3. Mục 2: Config Alert với các ô nhập liệu & Auto Alert
+      // 3. Mục 2: Config Alert với các ô nhập liệu & Cảnh báo tự động
       expect(find.text('Config Alert'), findsOneWidget);
       expect(find.text('Ngưỡng nhiệt max'), findsOneWidget);
       expect(find.text('Ngưỡng nhiệt min'), findsOneWidget);
       expect(find.text('Ngưỡng độ ẩm'), findsOneWidget);
       expect(find.text('Ngưỡng gió'), findsOneWidget);
       expect(find.text('Ngưỡng độ mưa'), findsOneWidget);
-      expect(find.text('Auto Alert'), findsOneWidget);
+      expect(find.text('Cảnh báo tự động'), findsOneWidget);
       expect(find.text('Kích hoạt còi Buzzer'), findsNothing);
 
       // 4. Nút Lưu Cấu Hình
