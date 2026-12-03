@@ -46,7 +46,7 @@ Chuông Dashboard mở danh sách tối đa 20 cảnh báo vừa nhận trong ph
 ### A. Đăng ký Firebase Android và khóa định danh app
 
 1. Chốt `applicationId` trước khi đăng ký Firebase: giữ `com.example.weather_monitoring` nếu cần cập nhật đè lên APK đã cài, hoặc chọn ID sản phẩm ổn định nếu chưa phát hành; đổi ID sau này sẽ thành một app Android khác và không giữ dữ liệu cục bộ của app cũ.
-2. Tạo Android app trong **chính** project `adth-weather-firebase`; dùng FlutterFire CLI cấu hình chỉ Android. Kiểm tra package name, project ID, Gradle plugin và artifact cấu hình Android được sinh. Chỉ cấu hình client được đóng gói; service account ở backend không được sao chép sang app.
+2. Tạo Android app trong **chính** project `adth-weather-firebase`; dùng FlutterFire CLI cấu hình chỉ Android. Kiểm tra package name, project ID, Gradle plugin và artifact cấu hình Android được sinh. Đặt cấu hình client tải từ Firebase Console vào `adht-weather-app/android/app/google-services.json` trên máy build. Giữ cấu hình client ngoài Git và khóa service account ở backend.
 3. Thêm `firebase_core`, `firebase_messaging` vào `pubspec.yaml` và commit `pubspec.lock` cùng lần cập nhật dependencies.
 
 ### B. Khởi tạo, quyền và vòng đời đăng ký
@@ -74,12 +74,12 @@ Chuông Dashboard mở danh sách tối đa 20 cảnh báo vừa nhận trong ph
 - Android app trong đúng Firebase project, cấu hình client đúng `applicationId`; APK debug/release build và toàn bộ test qua.
 - Người dùng có thể bật/tắt nhận push độc lập với `Auto Alert`; Settings phân biệt lựa chọn tắt với kết quả hủy đăng ký. Quyền bị chặn dừng toast và cấp lại quyền khôi phục đăng ký khi lựa chọn vẫn bật. Đăng ký được khôi phục sau restart hoặc đổi token.
 - Điện thoại canary **thực nhận** một thông báo FCM ở nền/đã đóng; app đang mở hiển thị toast và cập nhật chuông; chạm tin mở đúng trạm hoặc Dashboard mặc định khi thiếu `device_id`.
-- Không đưa service account vào APK/Git, không log token; Git chỉ chứa cấu hình Firebase client và `pubspec.lock` phù hợp.
+- Giữ cấu hình Firebase client và service account ngoài Git. APK chỉ đóng gói cấu hình client. Giữ `pubspec.lock` trong Git và tránh ghi token vào log.
 
 ## 6. Kết quả triển khai (02/12/2026)
 
 **Quyết định đã chốt**
-- Giữ `applicationId = com.example.weather_monitoring` (đồ án học tập, APK đã cài trên máy thật). Android app đã đăng ký trong project `adth-weather-firebase`; `android/app/google-services.json` là cấu hình client, được commit.
+- Giữ `applicationId = com.example.weather_monitoring` (đồ án học tập, APK đã cài trên máy thật). Android app đã đăng ký trong project `adth-weather-firebase`. Tải `google-services.json` từ Firebase Console vào `android/app/` để build Android. Git bỏ qua file cấu hình cục bộ và CI từ chối file này nếu bị đưa vào Git.
 - Lưu lựa chọn bật/tắt bằng `shared_preferences` (khóa `push_alerts_enabled`, `null` = chưa từng chọn).
 - Chỉ Android: `main.dart` chỉ gọi `Firebase.initializeApp()` trên Android; nền tảng khác (và khi Firebase lỗi) dùng `NoopPushNotificationService`.
 
