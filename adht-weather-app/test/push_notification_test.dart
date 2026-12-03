@@ -58,7 +58,30 @@ void main() {
       expect(alert.type, PushAlertType.strongWind);
       expect(alert.value, 39);
       expect(alert.threshold, 38);
-      expect(alert.title, 'Cảnh báo nhiệt độ cao');
+      expect(alert.title, 'Gió mạnh');
+      expect(alert.body, '39 m/s · Ngưỡng 38 m/s');
+    });
+
+    test('tin mưa cũ bỏ mã trạm và giữ thời điểm Firebase phát tin', () {
+      final sentTime = DateTime.utc(2026, 12, 3, 10, 25);
+      final alert = PushAlertMessage.fromPayload(
+        title: 'Cảnh báo mưa lớn',
+        body: 'Trạm adht_weather_01: 37.9 mm/h (ngưỡng 30 mm/h)',
+        data: {
+          'device_id': 'adht_weather_01',
+          'station_name': 'Trạm 01',
+          'alert_type': 'HEAVY_RAIN',
+          'value': '37.9',
+          'threshold': '30',
+        },
+        sentTime: sentTime,
+        now: sentTime.add(const Duration(minutes: 30)),
+      );
+      expect(alert.title, 'Mưa lớn');
+      expect(alert.body, '37.9 mm/h · Ngưỡng 30 mm/h');
+      expect(alert.deviceId, 'adht_weather_01');
+      expect(alert.stationName, 'Trạm 01');
+      expect(alert.sentAt, sentTime.toLocal());
     });
 
     test('thông báo thử không có data/notification dùng chuỗi dự phòng an toàn', () {
@@ -213,7 +236,7 @@ void main() {
       expect(service.unsubscribeCalls, 2);
       expect(service.subscribeCalls, 1);
       expect(controller.state.subscription, PushSubscriptionStatus.unsubscribed);
-      expect(PushSettingsStatus.from(controller.state).message, contains('Đang tắt'));
+      expect(PushSettingsStatus.from(controller.state).message, contains('Đã tắt'));
     });
 
     test('chặn quyền khi subscribe đang chạy: hủy sau khi yêu cầu trước hoàn tất', () async {
@@ -358,9 +381,9 @@ void main() {
       expect(
         PushSettingsStatus.from(s(enabled: false, subscription: PushSubscriptionStatus.unsubscribed))
             .message,
-        contains('Đang tắt'),
+        contains('Đã tắt'),
       );
-      expect(PushSettingsStatus.from(s(enabled: null)).message, contains('Đang tắt'));
+      expect(PushSettingsStatus.from(s(enabled: null)).message, contains('Đã tắt'));
       expect(
         PushSettingsStatus.from(s(permission: PushPermissionStatus.denied)).action,
         PushSettingsAction.openSettings,
@@ -414,7 +437,7 @@ void main() {
       expect(find.byType(IconButton), findsNothing);
     });
 
-    testWidgets('toast nổi đè nội dung, giờ 24h, ẩn khi chạm; chuông có chấm đỏ', (tester) async {
+    testWidgets('toast nổi có tên trạm, bỏ giờ, ẩn khi chạm; chuông có chấm đỏ', (tester) async {
       final service = _FakePushService();
       await pumpPushUi(tester, service);
       final contentPos = tester.getTopLeft(find.text('Nội dung Dashboard'));
@@ -424,7 +447,10 @@ void main() {
       service.foreground.add(_alert('m1', deviceId: 'adht_weather_02'));
       await tester.pumpAndSettle();
       expect(find.byType(PushAlertToast), findsOneWidget);
-      expect(find.text('09:30'), findsOneWidget, reason: 'giờ 24h như phần còn lại của app');
+      expect(find.text('09:30'), findsNothing);
+      expect(find.textContaining('Nhiệt độ cao · Trạm IoT 02'), findsOneWidget);
+      expect(find.text('39 °C · Ngưỡng 38 °C'), findsOneWidget);
+      expect(find.textContaining('adht_weather_02'), findsNothing);
       expect(tester.getTopLeft(find.text('Nội dung Dashboard')), contentPos, reason: 'không đẩy layout');
       expect(tester.widget<Badge>(find.byType(Badge)).isLabelVisible, isTrue);
 
@@ -474,17 +500,25 @@ void main() {
 
       await tester.tap(find.byType(PushAlertBellButton));
       await tester.pumpAndSettle();
-      expect(find.text('Cảnh báo vừa nhận'), findsOneWidget);
+      final title = find.text('CẢNH BÁO');
+      expect(title, findsOneWidget);
+      expect(
+        tester.getCenter(title).dx,
+        tester.getCenter(find.byType(PushAlertsSheet)).dx,
+      );
+      expect(find.text('Tin nhận được trong lần mở ứng dụng này.'), findsNothing);
       expect(find.byType(PushAlertTile), findsNWidgets(2));
       expect(find.byType(PushAlertToast), findsNothing, reason: 'mở danh sách thì ẩn toast');
       expect(find.textContaining('Trạm IoT 02'), findsOneWidget);
+      expect(find.textContaining(' · 09:30'), findsOneWidget);
+      expect(find.textContaining('adht_weather_02'), findsNothing);
       expect(find.text('Xem trạm'), findsOneWidget, reason: 'tin thử không có trạm thì không có nút');
       expect(container.read(pushNotificationProvider).unreadCount, 0);
 
       await tester.tap(find.text('Xem trạm'));
       await tester.pumpAndSettle();
       expect(container.read(selectedDeviceIdProvider), 'adht_weather_02');
-      expect(find.text('Cảnh báo vừa nhận'), findsNothing);
+      expect(find.text('CẢNH BÁO'), findsNothing);
 
       await tester.tap(find.byType(PushAlertBellButton));
       await tester.pumpAndSettle();
@@ -496,7 +530,7 @@ void main() {
   });
 
   group('SettingsScreen – Thông báo trên điện thoại', () {
-    testWidgets('bật push không gửi cấu hình trạm và không đổi Auto Alert', (tester) async {
+    testWidgets('bật push không gửi cấu hình trạm và không đổi Cảnh báo tự động', (tester) async {
       final service = _FakePushService();
       final storage = _FakePushStorage(false);
       final repo = _RecordingDeviceRepo();
@@ -519,15 +553,15 @@ void main() {
       await tester.pumpAndSettle();
       final autoWarningBefore = container.read(deviceConfigProvider).config.autoWarning;
 
-      await tester.scrollUntilVisible(find.text('Nhận cảnh báo đẩy'), 300,
+      await tester.scrollUntilVisible(find.text('Nhận cảnh báo'), 300,
           scrollable: find.byType(Scrollable).first);
-      expect(find.text('Auto Alert'), findsOneWidget);
-      await tester.tap(find.text('Nhận cảnh báo đẩy'));
+      expect(find.text('Cảnh báo tự động'), findsOneWidget);
+      await tester.tap(find.text('Nhận cảnh báo'));
       await tester.pumpAndSettle();
 
       expect(storage.value, isTrue);
       expect(service.subscribeCalls, 1);
-      expect(find.textContaining('Đang nhận cảnh báo'), findsOneWidget);
+      expect(find.textContaining('Đang nhận từ tất cả các trạm'), findsOneWidget);
       expect(repo.configWrites, 0);
       expect(container.read(deviceConfigProvider).config.autoWarning, autoWarningBefore);
     });
@@ -548,7 +582,7 @@ void main() {
       await ProviderScope.containerOf(element).read(pushNotificationProvider.notifier).initialize();
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Mở cài đặt thông báo Android'));
+      await tester.tap(find.text('Mở cài đặt'));
       await tester.pump();
       expect(service.openSettingsCalls, 1);
     });

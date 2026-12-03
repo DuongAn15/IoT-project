@@ -72,22 +72,31 @@ class PushAlertsSheet extends ConsumerWidget {
           children: [
             Row(
               children: [
+                const Expanded(child: SizedBox.shrink()),
                 Expanded(
+                  flex: 2,
                   child: Text(
-                    'Cảnh báo vừa nhận',
-                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                    'CẢNH BÁO',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
-                if (alerts.isNotEmpty)
-                  TextButton(
-                    onPressed: ref.read(pushNotificationProvider.notifier).clearRecentAlerts,
-                    child: const Text('Xóa hết'),
-                  ),
+                Expanded(
+                  child: alerts.isEmpty
+                      ? const SizedBox.shrink()
+                      : Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            onPressed: ref
+                                .read(pushNotificationProvider.notifier)
+                                .clearRecentAlerts,
+                            child: const Text('Xóa hết'),
+                          ),
+                        ),
+                ),
               ],
-            ),
-            Text(
-              'Tin nhận được trong lần mở ứng dụng này.',
-              style: theme.textTheme.bodySmall,
             ),
             const SizedBox(height: AppDimensions.spaceSm),
             if (alerts.isEmpty)
@@ -143,7 +152,7 @@ class PushAlertTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final meta = [?stationName, DateTimeFormatter.formatTime(alert.receivedAt)].join(' • ');
+    final meta = [?stationName, DateTimeFormatter.formatTime(alert.sentAt)].join(' · ');
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: AppDimensions.spaceSm),
       child: Row(

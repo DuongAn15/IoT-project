@@ -7,7 +7,7 @@ import '../../../data/network/push_notification_service.dart';
 import '../../../providers/push_notification_provider.dart';
 
 /// Bật/tắt nhận cảnh báo đẩy trên **điện thoại này**.
-/// Khác với "Auto Alert" (cấu hình `auto_warning` của trạm).
+/// Lựa chọn nhận thông báo độc lập với cảnh báo tự động của trạm.
 class PushNotificationSettingsCard extends ConsumerWidget {
   const PushNotificationSettingsCard({super.key});
 
@@ -40,7 +40,7 @@ class PushNotificationSettingsCard extends ConsumerWidget {
                 child: Icon(status.icon, color: status.color, size: AppDimensions.iconMd),
               ),
               title: const Text(
-                'Nhận cảnh báo đẩy',
+                'Nhận cảnh báo',
                 style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
               ),
               subtitle: Text(
@@ -67,17 +67,11 @@ class PushNotificationSettingsCard extends ConsumerWidget {
                   ),
                   label: Text(
                     status.action == PushSettingsAction.openSettings
-                        ? 'Mở cài đặt thông báo Android'
+                        ? 'Mở cài đặt'
                         : 'Thử lại',
                   ),
                 ),
               ),
-            const SizedBox(height: AppDimensions.spaceXs),
-            Text(
-              'Áp dụng cho điện thoại này và nhận cảnh báo của mọi trạm. '
-              'Khác với "Auto Alert" — cấu hình cho trạm có tự sinh cảnh báo hay không.',
-              style: theme.textTheme.labelSmall,
-            ),
           ],
         ),
       ),
@@ -124,7 +118,7 @@ class PushSettingsStatus {
     }
     if (state.enabled != true) {
       return const PushSettingsStatus(
-        'Đang tắt — điện thoại này sẽ không nhận cảnh báo.',
+        'Đã tắt thông báo trên điện thoại này.',
         Icons.notifications_off_rounded,
         AppColors.textMutedLight,
         PushSettingsAction.none,
@@ -132,7 +126,7 @@ class PushSettingsStatus {
     }
     if (state.permission == PushPermissionStatus.denied) {
       return const PushSettingsStatus(
-        'Android đang chặn thông báo của ứng dụng nên chưa hiện được cảnh báo.',
+        'Android đang chặn thông báo.',
         Icons.notifications_paused_rounded,
         AppColors.warning,
         PushSettingsAction.openSettings,
@@ -173,7 +167,7 @@ class PushSettingsStatus {
         );
       case PushSubscriptionStatus.subscribed:
         return const PushSettingsStatus(
-          'Đang nhận cảnh báo từ tất cả các trạm.',
+          'Đang nhận từ tất cả các trạm.',
           Icons.notifications_active_rounded,
           AppColors.success,
           PushSettingsAction.none,

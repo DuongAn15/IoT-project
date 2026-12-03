@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../../core/constants/api_constants.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../data/models/push_alert_message.dart';
 import '../../../data/models/station_info.dart';
@@ -27,11 +26,11 @@ StationInfo? pushAlertStation(PushAlertMessage alert, List<StationInfo> catalogu
   return catalogue.where((s) => s.deviceId == id).firstOrNull;
 }
 
-/// Tên hiển thị của trạm trong tin (catalogue → bảng tĩnh → chính `device_id`).
+/// Dùng cùng tên với Dashboard; dùng tên từ payload nếu catalogue chưa có trạm.
 String? pushAlertStationName(PushAlertMessage alert, List<StationInfo> catalogue) {
-  final id = alert.deviceId;
-  if (id == null) return null;
-  return pushAlertStation(alert, catalogue)?.name ?? ApiConstants.deviceStationMap[id] ?? id;
+  final name = pushAlertStation(alert, catalogue)?.name.trim();
+  if (name != null && name.isNotEmpty && name != alert.deviceId) return name;
+  return alert.stationName;
 }
 
 /// Ô icon tròn theo loại cảnh báo.

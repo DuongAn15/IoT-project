@@ -4,9 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/app_dimensions.dart';
-import '../../../core/utils/date_time_formatter.dart';
 import '../../../data/models/push_alert_message.dart';
+import '../../../data/models/station_info.dart';
 import '../../../providers/push_notification_provider.dart';
+import '../../../providers/station_catalogue_provider.dart';
 import 'push_alert_style.dart';
 
 /// Lớp phủ toast cảnh báo khi app đang mở: nổi đè lên nội dung (không đẩy layout),
@@ -78,16 +79,19 @@ class _PushAlertToastOverlayState extends ConsumerState<PushAlertToastOverlay> {
   }
 }
 
-/// Thẻ toast gọn: icon, tiêu đề + giờ, nội dung tối đa 2 dòng.
-class PushAlertToast extends StatelessWidget {
+/// Toast hiển thị loại cảnh báo, tên trạm và nội dung.
+class PushAlertToast extends ConsumerWidget {
   final PushAlertMessage alert;
   final VoidCallback onTap;
 
   const PushAlertToast({super.key, required this.alert, required this.onTap});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
+    final catalogue =
+        ref.watch(stationCatalogueProvider).valueOrNull ?? StationInfo.fallbackCatalogue();
+    final stationName = pushAlertStationName(alert, catalogue);
     return Semantics(
       liveRegion: true,
       button: true,
@@ -111,22 +115,11 @@ class PushAlertToast extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              alert.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                          const SizedBox(width: AppDimensions.spaceSm),
-                          Text(
-                            DateTimeFormatter.formatTime(alert.receivedAt),
-                            style: theme.textTheme.labelSmall,
-                          ),
-                        ],
+                      Text(
+                        [alert.title, ?stationName].join(' · '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
                       ),
                       const SizedBox(height: AppDimensions.space2xs),
                       Text(

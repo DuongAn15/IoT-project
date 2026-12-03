@@ -189,7 +189,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ],
             const SizedBox(height: AppDimensions.spaceLg),
 
-            // Mục 3: Thông báo trên điện thoại (độc lập với Auto Alert của trạm)
+            // Mục 3: Thông báo trên điện thoại (độc lập với cảnh báo tự động của trạm)
             _buildSectionTitle('Thông báo trên điện thoại'),
             const SizedBox(height: AppDimensions.spaceSm),
             const PushNotificationSettingsCard(),
@@ -536,7 +536,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               const SizedBox(height: AppDimensions.spaceSm),
               const Divider(),
 
-              // Switch Auto Alert
+              // Cảnh báo tự động theo ngưỡng của trạm
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 secondary: Container(
@@ -552,11 +552,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ),
                 ),
                 title: const Text(
-                  'Auto Alert',
+                  'Cảnh báo tự động',
                   style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
                 ),
                 subtitle: const Text(
-                  'Trạm tự sinh cảnh báo khi vượt ngưỡng',
+                  'Trạm này tự tạo cảnh báo theo ngưỡng đã cài.',
                   style: TextStyle(fontSize: 12),
                 ),
                 value: configState.config.autoWarning ?? true,

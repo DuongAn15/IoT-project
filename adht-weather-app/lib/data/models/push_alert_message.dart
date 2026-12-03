@@ -2,19 +2,20 @@ import 'package:flutter/material.dart';
 
 /// Loại cảnh báo backend gửi trong `data.alert_type`. Giá trị lạ → [generic].
 enum PushAlertType {
-  highTemp('HIGH_TEMP', 'Nhiệt độ cao', Icons.thermostat_rounded),
-  lowTemp('LOW_TEMP', 'Nhiệt độ thấp', Icons.ac_unit_rounded),
-  highHumidity('HIGH_HUMIDITY', 'Độ ẩm cao', Icons.water_drop_rounded),
-  strongWind('STRONG_WIND', 'Gió mạnh', Icons.air_rounded),
-  heavyRain('HEAVY_RAIN', 'Mưa lớn', Icons.thunderstorm_rounded),
+  highTemp('HIGH_TEMP', 'Nhiệt độ cao', Icons.thermostat_rounded, '°C'),
+  lowTemp('LOW_TEMP', 'Nhiệt độ thấp', Icons.ac_unit_rounded, '°C'),
+  highHumidity('HIGH_HUMIDITY', 'Độ ẩm cao', Icons.water_drop_rounded, '%'),
+  strongWind('STRONG_WIND', 'Gió mạnh', Icons.air_rounded, 'm/s'),
+  heavyRain('HEAVY_RAIN', 'Mưa lớn', Icons.thunderstorm_rounded, 'mm/h'),
   sensorFault('SENSOR_FAULT', 'Lỗi cảm biến', Icons.sensors_off_rounded),
   generic('', 'Cảnh báo thời tiết', Icons.warning_amber_rounded);
 
   final String code;
   final String labelVi;
   final IconData icon;
+  final String? unit;
 
-  const PushAlertType(this.code, this.labelVi, this.icon);
+  const PushAlertType(this.code, this.labelVi, this.icon, [this.unit]);
 
   static PushAlertType fromCode(Object? raw) {
     final code = raw is String ? raw.trim().toUpperCase() : '';
@@ -38,18 +39,20 @@ class PushAlertMessage {
   final String title;
   final String body;
   final String? deviceId;
+  final String? stationName;
   final PushAlertType type;
   final double? value;
   final double? threshold;
-  final DateTime receivedAt;
+  final DateTime sentAt;
 
   const PushAlertMessage({
     required this.title,
     required this.body,
     required this.type,
-    required this.receivedAt,
+    required this.sentAt,
     this.messageId,
     this.deviceId,
+    this.stationName,
     this.value,
     this.threshold,
   });
@@ -65,16 +68,40 @@ class PushAlertMessage {
   }) {
     final payload = data ?? const <String, dynamic>{};
     final type = PushAlertType.fromCode(payload['alert_type']);
+    final deviceId = _parseDeviceId(payload['device_id']);
+    final rawStationName = payload['station_name'];
+    final stationName = rawStationName is String ? _nonEmpty(rawStationName) : null;
+    final value = _parseDouble(payload['value']);
+    final threshold = _parseDouble(payload['threshold']);
+    final unit = type.unit;
+    var displayBody = _nonEmpty(body);
+    // Tin từ backend cũ có thể lặp mã trạm ở đầu nội dung.
+    final legacyPrefix = deviceId == null ? null : 'Trạm $deviceId:';
+    if (legacyPrefix != null && displayBody != null && displayBody.startsWith(legacyPrefix)) {
+      displayBody = _nonEmpty(displayBody.substring(legacyPrefix.length));
+    }
+    if (unit != null && value != null) {
+      displayBody = _formatMeasurement(value, unit);
+      if (threshold != null) {
+        displayBody += ' · Ngưỡng ${_formatMeasurement(threshold, unit)}';
+      }
+    }
     return PushAlertMessage(
       messageId: _nonEmpty(messageId),
-      title: _nonEmpty(title) ?? type.labelVi,
-      body: _nonEmpty(body) ?? fallbackBody,
-      deviceId: _parseDeviceId(payload['device_id']),
+      title: type == PushAlertType.generic ? _nonEmpty(title) ?? type.labelVi : type.labelVi,
+      body: displayBody ?? fallbackBody,
+      deviceId: deviceId,
+      stationName: stationName == deviceId ? null : stationName,
       type: type,
-      value: _parseDouble(payload['value']),
-      threshold: _parseDouble(payload['threshold']),
-      receivedAt: (sentTime ?? now ?? DateTime.now()).toLocal(),
+      value: value,
+      threshold: threshold,
+      sentAt: (sentTime ?? now ?? DateTime.now()).toLocal(),
     );
+  }
+
+  static String _formatMeasurement(double value, String unit) {
+    final text = value.toString().replaceFirst(RegExp(r'\.0$'), '');
+    return '$text $unit';
   }
 
   static String? _nonEmpty(String? raw) {
