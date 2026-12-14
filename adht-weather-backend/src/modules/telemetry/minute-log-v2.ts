@@ -83,9 +83,9 @@ export interface DerivedMinuteLogRecord {
 
 export const MAX_V2_PAYLOAD_BYTES = 8192;
 
-// Immutable calibration catalog: mm per tipping-bucket pulse by calibration_version.
+// Calibration catalog: mm per tipping-bucket pulse by calibration_version.
 export const RAIN_CALIBRATION_MM_PER_TIP: Readonly<Record<string, number>> = {
-  'rain-bucket-v1': (1000000.0 / 9498.0) * 6.0 / 1000.0,
+  'rain-bucket-v1': (1000000.0 / 9498.0) * 7.5 / 1000.0,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -212,7 +212,7 @@ void SensorManager::update() {
         portEXIT_CRITICAL(&isrMux);
 
         // Distance = pulses * circumference; Speed = distance / time
-        float speed = (pulses * circumferenceWind) / elapsedSec;
+        float speed = ((pulses * circumferenceWind) / elapsedSec) * WIND_CALIBRATION_FACTOR;
 
         activeMinute.wind_expected_count++;
         if (activeMinute.wind_valid_count == 0) {

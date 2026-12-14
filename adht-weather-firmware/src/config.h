@@ -26,13 +26,14 @@
 // ==========================================
 // 2. SENSOR MECHANICAL SPECS
 // ==========================================
-// Rain Gauge: Phễu bán kính 55mm (S=9498 mm2), mỗi lần bập bênh lật là 6ml
+// Rain Gauge: Phễu bán kính 55mm (S=9498 mm2), đo thực nghiệm 60ml / 8 lần lật = 7.5ml
 #define RAIN_FUNNEL_AREA_MM2    9498.0f
-#define RAIN_BUCKET_ML          6.0f
+#define RAIN_BUCKET_ML          7.5f
 #define RAIN_SAMPLE_PERIOD_SEC  60       // Chu kỳ tính lượng mưa (giây)
 
-// Anemometer: Trục cánh quạt đường kính 208mm = 0.208m
-#define WIND_ANEMOMETER_D_MM    208.0f   // mm
+// Anemometer: Đường kính quỹ đạo tâm gáo ~165mm (0.165m), 1 xung/vòng, hệ số khí động học 2.5
+#define WIND_ANEMOMETER_D_MM    165.0f   // mm
+#define WIND_CALIBRATION_FACTOR 2.5f     // Hệ số bù lực cản gáo bán cầu & ma sát bạc đạn
 #define WIND_SAMPLE_PERIOD_SEC  5        // Chu kỳ tính tốc độ gió (giây)
 
 // ==========================================
