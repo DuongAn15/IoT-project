@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../../core/constants/app_colors.dart';
@@ -8,17 +9,19 @@ import '../../../data/models/weather_current_model.dart';
 /// Thẻ Anh Hùng Thời Tiết Hợp Nhất (Unified Hero Weather Card)
 /// Tích hợp Cutscene hoạt ảnh thời tiết nền động:
 /// - Khi có mưa (rainfall > 0): Cutscene bầu trời u ám với các vệt mưa rơi nghiêng sống động.
-/// - Khi không mưa (rainfall == 0): Cutscene bầu trời trong xanh với vầng mặt trời tỏa nắng ấm và đốm sáng lơ lửng.
+/// - Khi không mưa: mặt trời từ 06h đến trước 19h, mặt trăng vào ban đêm.
 class HeroWeatherCard extends StatefulWidget {
   final WeatherCurrentModel current;
   final double? minTemp;
   final double? maxTemp;
+  final DateTime Function() currentTime;
 
   const HeroWeatherCard({
     super.key,
     required this.current,
     this.minTemp,
     this.maxTemp,
+    this.currentTime = DateTime.now,
   });
 
   @override
@@ -26,7 +29,9 @@ class HeroWeatherCard extends StatefulWidget {
 }
 
 class _HeroWeatherCardState extends State<HeroWeatherCard>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
+  Timer? _clockTimer;
+  bool _isNight = false;
   AnimationController? _rainController;
   AnimationController? _sunController;
   late final List<RainParticle> _rainParticles;
@@ -47,6 +52,8 @@ class _HeroWeatherCardState extends State<HeroWeatherCard>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refreshTimeOfDay();
     _ensureControllers();
 
     // Khởi tạo các hạt mưa với seed cố định để đảm bảo hiệu năng và tính ổn định
@@ -73,8 +80,38 @@ class _HeroWeatherCardState extends State<HeroWeatherCard>
     });
   }
 
+  void _refreshTimeOfDay() {
+    _clockTimer?.cancel();
+    final now = widget.currentTime().toLocal();
+    final isNight = now.hour >= 19 || now.hour < 6;
+    if (_isNight != isNight) {
+      setState(() => _isNight = isNight);
+    }
+
+    // Chỉ cập nhật cảnh theo đồng hồ điện thoại, vào đầu phút tiếp theo.
+    final elapsed = Duration(
+      seconds: now.second,
+      milliseconds: now.millisecond,
+      microseconds: now.microsecond,
+    );
+    _clockTimer = Timer(
+      const Duration(minutes: 1) - elapsed,
+      _refreshTimeOfDay,
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _clockTimer?.cancel();
+    if (state == AppLifecycleState.resumed) {
+      _refreshTimeOfDay();
+    }
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _clockTimer?.cancel();
     _rainController?.dispose();
     _sunController?.dispose();
     super.dispose();
@@ -91,7 +128,7 @@ class _HeroWeatherCardState extends State<HeroWeatherCard>
     final sunCtrl = _sunController!;
 
     // Gradient nền bầu trời thích ứng theo thời tiết
-    final backgroundGradient = isRaining
+    final weatherGradient = isRaining
         ? (isDark
             ? const LinearGradient(
                 begin: Alignment.topLeft,
@@ -114,6 +151,14 @@ class _HeroWeatherCardState extends State<HeroWeatherCard>
                 end: Alignment.bottomRight,
                 colors: [Color(0xFF0284C7), Color(0xFF0EA5E9), Color(0xFFF59E0B)],
               ));
+
+    final backgroundGradient = !isRaining && _isNight
+        ? const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Color(0xFF0F172A), Color(0xFF1E3A5F), Color(0xFF312E81)],
+          )
+        : weatherGradient;
 
     return Container(
       width: double.infinity,
@@ -141,7 +186,7 @@ class _HeroWeatherCardState extends State<HeroWeatherCard>
               ),
             ),
 
-            // 2. Lớp Hoạt ảnh Cutscene (Mưa rơi hoặc Mặt trời nắng ấm)
+            // 2. Hoạt ảnh mưa, mặt trời hoặc mặt trăng theo giờ local.
             Positioned.fill(
               child: RepaintBoundary(
                 child: AnimatedBuilder(
@@ -153,10 +198,12 @@ class _HeroWeatherCardState extends State<HeroWeatherCard>
                               progress: rainCtrl.value,
                               particles: _rainParticles,
                             )
-                          : SunnyCutscenePainter(
-                              progress: sunCtrl.value,
-                              flecks: _sunFlecks,
-                            ),
+                          : _isNight
+                              ? NightCutscenePainter(progress: sunCtrl.value)
+                              : SunnyCutscenePainter(
+                                  progress: sunCtrl.value,
+                                  flecks: _sunFlecks,
+                                ),
                     );
                   },
                 ),
@@ -535,4 +582,63 @@ class SunnyCutscenePainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant SunnyCutscenePainter oldDelegate) => true;
+}
+
+/// Trăng khuyết và các ngôi sao nhấp nháy nhẹ trên nền đêm.
+class NightCutscenePainter extends CustomPainter {
+  final double progress;
+
+  NightCutscenePainter({required this.progress});
+
+  static const _stars = [
+    Offset(0.66, 0.08),
+    Offset(0.76, 0.13),
+    Offset(0.95, 0.09),
+    Offset(0.98, 0.31),
+    Offset(0.72, 0.35),
+    Offset(0.91, 0.43),
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.isEmpty) return;
+
+    final center = Offset(size.width * 0.85, size.height * 0.22);
+    final glow = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          const Color(0xFFC7D2FE).withValues(alpha: 0.25),
+          Colors.transparent,
+        ],
+      ).createShader(Rect.fromCircle(center: center, radius: 62));
+    canvas.drawCircle(center, 62, glow);
+
+    final crescent = Path.combine(
+      PathOperation.difference,
+      Path()..addOval(Rect.fromCircle(center: center, radius: 23)),
+      Path()..addOval(Rect.fromCircle(
+        center: center + const Offset(10, -7),
+        radius: 21,
+      )),
+    );
+    final moon = Paint()
+      ..shader = const RadialGradient(
+        colors: [Color(0xFFFFFBE6), Color(0xFFC7D2FE)],
+      ).createShader(Rect.fromCircle(center: center, radius: 26));
+    canvas.drawPath(crescent, moon);
+
+    final star = Paint()..strokeCap = StrokeCap.round;
+    for (var i = 0; i < _stars.length; i++) {
+      final position = Offset(_stars[i].dx * size.width, _stars[i].dy * size.height);
+      final twinkle = 0.55 + 0.2 * math.sin(progress * 2 * math.pi + i);
+      star.color = const Color(0xFFE0E7FF).withValues(alpha: twinkle);
+      canvas.drawCircle(position, 1.4, star);
+      canvas.drawLine(position - const Offset(3, 0), position + const Offset(3, 0), star);
+      canvas.drawLine(position - const Offset(0, 3), position + const Offset(0, 3), star);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant NightCutscenePainter oldDelegate) =>
+      progress != oldDelegate.progress;
 }
