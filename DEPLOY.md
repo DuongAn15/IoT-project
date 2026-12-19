@@ -95,6 +95,7 @@ Chọn Firebase project đang dùng cho cả backend và app. Ứng dụng Andro
 | Biến | Giá trị hoặc cách điền |
 | --- | --- |
 | `API_AUTH_TOKEN` | Token riêng của hệ thống, phải khớp token truyền lúc build app |
+| `ALLOWED_DEVICE_IDS` | `adht_weather_01,adht_weather_02,adht_weather_03`, danh sách trạm được phép truy cập qua API và Socket.IO |
 | `DEVICE_DEPLOYMENTS` | Ví dụ `adht_weather_01=dep-001,adht_weather_02=dep-001,adht_weather_03=dep-001`, khớp deployment của từng trạm |
 | `V2_CUTOVER_ENABLED` | `true` khi các trạm đã gửi `minute_log` v2 và database hiện có hỗ trợ v2 |
 | `MQTT_BROKER_HOST`, `MQTT_USERNAME`, `MQTT_PASSWORD` | Thông tin từ deployment EMQX |
@@ -107,7 +108,7 @@ Code có mặc định `PORT=8000`, `API_PREFIX=api`, `MQTT_BROKER_PORT=8883`, `
 
 Khi `V2_CUTOVER_ENABLED=true`, backend lưu lịch sử qua bản ghi phút v2 và tiếp tục dùng telemetry trực tiếp để cập nhật app. Trạm phải gửi v2 để có lịch sử mới. Firmware mẫu bật `ENABLE_V2_MINUTE_LOG_PUBLISHER=1`; simulator cũng cần bật v2 như mục 6.3. Trạm phát v2 trong môi trường production phải có mục tương ứng trong `DEVICE_DEPLOYMENTS`.
 
-Có thể bổ sung `ALLOWED_DEVICE_IDS=adht_weather_01,adht_weather_02,adht_weather_03` để giới hạn danh sách trạm toàn hệ thống. Nếu chạy client trong trình duyệt, cấu hình `CORS_ORIGINS` theo đúng origin của client. App Android dùng REST và Socket.IO theo URL backend.
+Cấu hình mẫu backend và Render đã đặt `ALLOWED_DEVICE_IDS=adht_weather_01,adht_weather_02,adht_weather_03`. Danh sách này giới hạn các trạm được xem, điều khiển và đăng ký nhận dữ liệu qua API/Socket.IO. Khi thêm hoặc đổi ID trạm, cập nhật danh sách này cùng `DEVICE_DEPLOYMENTS` và bản ghi đăng ký trạm. Nếu chạy client trong trình duyệt, cấu hình `CORS_ORIGINS` theo đúng origin của client. App Android dùng REST và Socket.IO theo URL backend.
 
 ### 4.2. Cài dependency, build và khởi chạy
 
@@ -140,6 +141,7 @@ Backend local lắng nghe ở `http://localhost:8000` khi dùng cổng mặc đ�
 | --- | --- |
 | `NODE_ENV` | Blueprint đặt `production` |
 | `API_AUTH_TOKEN` | Token khớp app |
+| `ALLOWED_DEVICE_IDS` | Blueprint đặt `adht_weather_01,adht_weather_02,adht_weather_03`; cập nhật theo danh sách trạm triển khai |
 | `DEVICE_DEPLOYMENTS` | Ánh xạ ID trạm sang deployment ID |
 | `V2_CUTOVER_ENABLED` | Blueprint đặt chuỗi `true`, cần trạm gửi v2 |
 | `MQTT_BROKER_HOST` | Hostname EMQX |

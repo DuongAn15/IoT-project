@@ -20,6 +20,8 @@ services:
       # Bảo mật & kích hoạt lưu lịch sử v2 (code mặc định V2_CUTOVER_ENABLED=false)
       - key: API_AUTH_TOKEN
         sync: false
+      - key: ALLOWED_DEVICE_IDS
+        value: "adht_weather_01,adht_weather_02,adht_weather_03"
       - key: DEVICE_DEPLOYMENTS
         sync: false
       - key: V2_CUTOVER_ENABLED
