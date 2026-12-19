@@ -44,7 +44,7 @@ abstract class ApiConstants {
   static const String defaultBaseUrl =
       'https://adht-weather-backend-oo0a.onrender.com/api';
   // static const String defaultBaseUrl = 'http://localhost:8000/api';       // Localhost (Cáp USB adb reverse)
-  // static const String defaultBaseUrl = 'http://192.168.100.29:8000/api';   // Mạng LAN WiFi nội bộ
+  // static const String defaultBaseUrl = 'http://x.x.x.x:8000/api';   // Mạng LAN WiFi nội bộ
 
   static const Duration connectTimeout = Duration(seconds: 10);
   static const Duration receiveTimeout = Duration(seconds: 10);

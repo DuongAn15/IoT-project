@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:socket_io_client/socket_io_client.dart' as io;
 
@@ -62,7 +63,8 @@ class WeatherSocketService {
     }
 
     final baseUri = Uri.parse(ApiConstants.defaultBaseUrl);
-    final origin = '${baseUri.scheme}://${baseUri.host}${baseUri.hasPort ? ':${baseUri.port}' : ''}';
+    final origin =
+        '${baseUri.scheme}://${baseUri.host}${baseUri.hasPort ? ':${baseUri.port}' : ''}';
 
     final opts = io.OptionBuilder()
         .setTransports(['websocket', 'polling'])
@@ -125,7 +127,9 @@ class WeatherSocketService {
   void _startRenewTimer() {
     _renewTimer?.cancel();
     _renewTimer = Timer.periodic(const Duration(seconds: 20), (_) {
-      if (_isForeground && _activeDeviceId != null && _socket?.connected == true) {
+      if (_isForeground &&
+          _activeDeviceId != null &&
+          _socket?.connected == true) {
         _socket!.emit('renew_live_lease', _activeDeviceId);
       }
     });
