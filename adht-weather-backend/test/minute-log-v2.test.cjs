@@ -7,7 +7,7 @@ const { validateAndDeriveMinuteLogV2 } = require('../dist/modules/telemetry/minu
 const { MqttService } = require('../dist/modules/mqtt/mqtt.service');
 const { SupabaseService } = require('../dist/modules/database/supabase.service');
 
-const fixturesDir = path.resolve(__dirname, '../../docs/contracts/v2');
+const fixturesDir = path.resolve(__dirname, '../../tests/fixtures/v2');
 const readFixture = (name) => JSON.parse(fs.readFileSync(path.join(fixturesDir, name), 'utf8'));
 
 test('validates v2/minute-log-valid.json fixture and derives averages & rainfall_mm', () => {
