@@ -42,7 +42,7 @@ abstract class ApiConstants {
 
   /// Base URL kết nối Backend Gateway (Cloud Render Online 24/7)
   static const String defaultBaseUrl =
-      'https://adht-weather-backend-oo0a.onrender.com/api';
+      'https://adht-weather-backend-og3f.onrender.com/api';
   // static const String defaultBaseUrl = 'http://localhost:8000/api';       // Localhost (Cáp USB adb reverse)
   // static const String defaultBaseUrl = 'http://x.x.x.x:8000/api';   // Mạng LAN WiFi nội bộ
 
