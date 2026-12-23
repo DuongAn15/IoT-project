@@ -9,9 +9,11 @@
 
 ## 🎬 Video demo
 
-> Video giới thiệu hệ thống và minh họa các luồng hoạt động sẽ được cập nhật tại đây.
-
-<!-- VIDEO_DEMO: Chèn liên kết video tại đây khi hoàn tất. -->
+<div align="center">
+  <a href="https://drive.google.com/file/d/1k3qdpo2p6jxFX8Tu-HnNv4oxuM228CSs/view?usp=sharing">
+    <strong>▶ Xem video demo ADHT Weather Station</strong>
+  </a>
+</div>
 
 ---
 

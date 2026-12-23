@@ -162,7 +162,7 @@ Bộ ảnh minh chứng đề xuất:
 
 ### 5.5. Kịch bản demo và video
 - Bảng: **Bước | Thao tác | Kết quả mong đợi | Bằng chứng/ghi chú**; bao gồm ít nhất một luồng dữ liệu cảm biến thật.
-- Đường dẫn video demo: **[điền liên kết]**; kiểm tra quyền truy cập và sử dụng video làm phương án dự phòng.
+- Đường dẫn video demo: [Xem video demo ADHT Weather Station](https://drive.google.com/file/d/1k3qdpo2p6jxFX8Tu-HnNv4oxuM228CSs/view?usp=sharing); kiểm tra quyền truy cập và sử dụng video làm phương án dự phòng.
 
 ## Chương 6. Đánh giá và bài học
 
