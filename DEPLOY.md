@@ -10,6 +10,7 @@ IoT-project/
 ├── adht-weather-firmware/    # Firmware ESP32, PlatformIO và Arduino
 ├── adht-weather-app/         # Ứng dụng Flutter Android
 ├── tools/                   # Mô phỏng các trạm ảo
+├── postman/                 # Collection REST API, môi trường mẫu và hướng dẫn
 ├── tests/                   # Script chạy kiểm thử và dữ liệu mẫu
 ├── database/init.sql        # Lược đồ database và các RPC
 ├── render.yaml              # Cấu hình triển khai backend trên Render
@@ -25,6 +26,7 @@ Các phiên bản công cụ sử dụng để build và triển khai hệ thố
 | Firmware ESP32 (C++) | VS Code và extension PlatformIO IDE; driver USB nếu máy chưa nhận bo mạch |
 | App Android | Flutter 3.50.1 stable, Android SDK, JDK phù hợp với Gradle của dự án; môi trường build hiện tại dùng JDK 21 |
 | Simulator | Python 3.10 trở lên, môi trường ảo và dependency trong `tools/requirements.txt` |
+| Kiểm tra REST API | Postman nếu dùng bộ collection tại mục 5.4 |
 
 Mở terminal tại thư mục gốc của bản mã nguồn và lưu đường dẫn để các lệnh sau dùng cùng vị trí. Khi mở terminal khác, thực hiện lại bước này tại thư mục gốc.
 
@@ -203,6 +205,26 @@ curl -fsS -X POST "$IOT_BACKEND_ORIGIN/api/devices" \
 
 Kết quả mong đợi là HTTP `201` và thông tin trạm trong trường `data`. Nếu nhận HTTP `409`, ID hoặc MAC đã tồn tại; kiểm tra lại danh sách trạm.
 
+### 5.4. Kiểm tra REST API bằng Postman
+
+Bộ kiểm tra được đặt tại `postman/` ở gốc mã nguồn:
+
+| File | Nội dung |
+| --- | --- |
+| `ADHT_Read_Only.postman_collection.json` | 12 request GET: health, readiness, danh sách/thông tin/trạng thái trạm, số đo, lịch sử, metrics và hai ca phản hồi lỗi. |
+| `ADHT_Manual_Operations.postman_collection.json` | 4 request: đọc trạng thái, kêu còi, đổi ngưỡng mưa và tra kết quả operation. |
+| `ADHT_Example.postman_environment.json` | Môi trường mẫu; `api_token` để trống. |
+| `README.md` | Hướng dẫn sử dụng collection và đọc kết quả. |
+
+1. Trong Postman, chọn **Import** và nhập ba file JSON trên; chọn môi trường **ADHT - môi trường mẫu**.
+2. Đặt `base_url` thành URL backend kèm `/api`, không có dấu `/` cuối, ví dụ `https://ten-service.onrender.com/api` hoặc `http://localhost:8000/api`. Khác với `IOT_BACKEND_ORIGIN` ở mục 5.3, biến Postman này đã gồm tiền tố API.
+3. Điền `api_token` bằng giá trị `API_AUTH_TOKEN` của backend và đặt `device_id` thành ID trạm đã đăng ký, thuộc `ALLOWED_DEVICE_IDS`. Token được điền trong môi trường sử dụng riêng; file mẫu bàn giao giữ trống.
+4. Mở collection **ADHT - đọc dữ liệu và kiểm tra HTTP**, lần lượt gửi Health, Readiness, Danh sách trạm, Số đo mới nhất và Lịch sử. Với lịch sử theo khoảng thời gian UTC, sửa `trace_from` và `trace_to` thành khoảng có dữ liệu thực tế.
+5. Để thử điều khiển, dùng collection **ADHT - thao tác thủ công trên trạm** và gửi từng request. Đọc trạng thái trước, lấy `data.desired_version` điền vào `expected_version` trước khi đổi ngưỡng. Request kêu còi hoặc đổi ngưỡng tác động tới trạm; chỉ gửi khi chủ động thử và khôi phục ngưỡng ban đầu sau khi hoàn tất. Không chạy cả collection này bằng Runner.
+6. Lấy `data.operation_id` từ phản hồi tạo thao tác, điền vào `operation_id` rồi tra kết quả. Trạng thái `applied` xác nhận trạm đã áp dụng; HTTP `201` mới xác nhận backend tạo operation.
+
+Script Readiness chấp nhận `200` hoặc `503` để kiểm tra định dạng phản hồi; chỉ `200` cùng các cờ trạng thái đạt mới xác nhận backend sẵn sàng. Hai ca thiếu token và sai `range` chủ động kỳ vọng `401` và `400`. Xem `postman/README.md` để đọc chi tiết phản hồi và trạng thái operation.
+
 ## 6. Biên dịch, nạp firmware và mô phỏng trạm
 
 ### 6.1. Sơ đồ chân ESP32
@@ -378,3 +400,5 @@ bash tests/scripts/run.sh simulator
 | `all` | Chạy lần lượt backend, firmware, simulator và app; dừng khi một nhóm thất bại |
 
 Khi thiếu công cụ hoặc dependency, script trả mã lỗi và chỉ ra bước cần chuẩn bị. Khi hoàn tất, script trả mã `0` và thông báo nhóm kiểm thử đã thành công. Các unit test sử dụng mock; test Socket.IO có mở server tạm trên loopback của máy tính. Kiểm tra đầu cuối với broker, database, ESP32 và điện thoại thực hiện riêng theo mục 8.
+
+Bộ Postman ở mục 5.4 dùng để kiểm tra REST API trên backend đang chạy; các request này không được thực thi bởi `tests/scripts/run.sh all`.

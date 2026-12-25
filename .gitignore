@@ -54,3 +54,5 @@ Thumbs.db
 # Local Postman metadata
 .postman/
 
+/report
+

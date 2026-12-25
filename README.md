@@ -171,6 +171,7 @@ IoT-project/
 ├── adht-weather-backend/        # NestJS, MQTT, REST, Socket.IO và FCM
 ├── adht-weather-app/            # Ứng dụng Flutter Android
 ├── tools/                      # Simulator và công cụ tạo dữ liệu thử
+├── postman/                    # Collection REST API, môi trường mẫu và hướng dẫn
 ├── tests/
 │   ├── fixtures/v2/             # Dữ liệu mẫu cho kiểm thử minute-log v2
 │   └── scripts/run.sh           # Script chạy các nhóm kiểm thử
@@ -212,6 +213,7 @@ IoT-project/
 | Firmware | `adht-weather-firmware/.env`; `DEVICE_ID` và `DEPLOYMENT_ID` khớp đăng ký trên backend. |
 | URL của app | `defaultBaseUrl` trong `adht-weather-app/lib/core/constants/api_constants.dart`, có hậu tố `/api`. |
 | Token của app | Tham số build/run `--dart-define=API_AUTH_TOKEN=...`, khớp backend. |
+| Postman | Nhập `postman/ADHT_Example.postman_environment.json`; đặt `base_url` có hậu tố `/api`, `api_token` khớp backend và `device_id` cần kiểm tra. |
 
 Chi tiết các lệnh cài dependency, triển khai Render/Docker, nạp ESP32, chạy simulator, build APK và xử lý lỗi được tập trung trong **`DEPLOY.md`**.
 
@@ -242,6 +244,20 @@ bash tests/scripts/run.sh simulator
 | Simulator | Kiểm thử kết nối, payload v2, xử lý lệnh/cấu hình và các tình huống dữ liệu. |
 
 Kiểm thử đầu cuối với ESP32, cloud và điện thoại thực hiện theo mục 8 của `DEPLOY.md`.
+
+### Kiểm tra REST API bằng Postman
+
+Thư mục `postman/` có hai collection, một môi trường mẫu và README hướng dẫn:
+
+| File | Mục đích |
+| :--- | :--- |
+| `ADHT_Read_Only.postman_collection.json` | 12 request GET để kiểm tra health, trạng thái, số đo, lịch sử và phản hồi lỗi. |
+| `ADHT_Manual_Operations.postman_collection.json` | 4 request để đọc trạng thái, thử còi, đổi ngưỡng và tra kết quả thao tác. |
+| `ADHT_Example.postman_environment.json` | Môi trường mẫu chứa URL backend và mã trạm; token để trống. |
+
+Nhập ba file JSON vào Postman, chọn môi trường **ADHT - môi trường mẫu**, rồi điền `base_url`, `api_token` và `device_id`. Ví dụ URL local là `http://localhost:8000/api`. Dùng collection chỉ đọc để kiểm tra kết nối và dữ liệu trước; các request điều khiển được gửi riêng khi chủ động thử trạm. Giữ token trong môi trường sử dụng riêng khi chia sẻ bộ collection.
+
+Các bước thực hiện nằm ở mục 5.4 của `DEPLOY.md`; cách đọc phản hồi và thử từng thao tác nằm trong `postman/README.md`. Bộ Postman kiểm tra dịch vụ đang chạy và được sử dụng riêng với lệnh kiểm thử tự động ở trên.
 
 ---
 
