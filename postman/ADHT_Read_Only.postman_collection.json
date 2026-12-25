@@ -1,0 +1,274 @@
+{
+  "info": {
+    "name": "ADHT - đọc dữ liệu và kiểm tra HTTP",
+    "description": "Chỉ gửi GET; không tạo thiết bị, lệnh hoặc cấu hình. Cần điền api_token trong môi trường riêng.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{api_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "01 Health - không yêu cầu token",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/health",
+        "description": "",
+        "auth": {
+          "type": "noauth"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });",
+              "pm.test(\"JSON response\", function () { pm.response.json(); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 Readiness",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/health/ready",
+        "description": "200 là ready; 503 là degraded. Test chỉ chấp nhận hai mã trạng thái hợp lệ, không coi 503 là đạt readiness."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.expect([200, 503]).to.include(pm.response.code); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 Danh sách trạm",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/devices",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });",
+              "pm.test(\"JSON response\", function () { pm.response.json(); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 Thông tin trạm",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/devices/{{device_id}}",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });",
+              "pm.test(\"JSON response\", function () { pm.response.json(); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "05 Cấu hình và trạng thái operation",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/devices/{{device_id}}/state",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });",
+              "pm.test(\"JSON response\", function () { pm.response.json(); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "06 Số đo mới nhất",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/weather/latest?device_id={{device_id}}",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });",
+              "pm.test(\"JSON response\", function () { pm.response.json(); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "07 Lịch sử 1 giờ",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/weather/history?device_id={{device_id}}&range=1h",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });",
+              "pm.test(\"JSON response\", function () { pm.response.json(); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "08 Lịch sử 7 ngày",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/weather/history?device_id={{device_id}}&range=7d",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });",
+              "pm.test(\"JSON response\", function () { pm.response.json(); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "09 Lịch sử theo khoảng thời gian UTC",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/weather/history?device_id={{device_id}}&range=1h&from={{trace_from}}&to={{trace_to}}",
+        "description": "Truy vấn lịch sử giữa trace_from và trace_to (UTC), với range=1h để lấy bucket một phút. Thay các mốc trong môi trường theo khoảng có dữ liệu của trạm."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });",
+              "pm.test(\"JSON response\", function () { pm.response.json(); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "10 Metrics",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/health/metrics",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });",
+              "pm.test(\"JSON response\", function () { pm.response.json(); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "11 Thiếu token - kỳ vọng 401",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/devices",
+        "description": "",
+        "auth": {
+          "type": "noauth"
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.expect([401]).to.include(pm.response.code); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "12 Range không hợp lệ - kỳ vọng 400",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/weather/history?device_id={{device_id}}&range=2d",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.expect([400]).to.include(pm.response.code); });"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

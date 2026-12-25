@@ -51,7 +51,6 @@ CLAUDE.md
 .DS_Store
 Thumbs.db
 
-# Postman
+# Local Postman metadata
 .postman/
-postman/
 

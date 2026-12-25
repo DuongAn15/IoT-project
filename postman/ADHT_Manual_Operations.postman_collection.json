@@ -1,0 +1,130 @@
+{
+  "info": {
+    "name": "ADHT - thao tác thủ công trên trạm",
+    "description": "Chứa POST/PUT có tác động tới trạm. Chọn từng request; không chạy toàn bộ collection bằng Runner.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{api_token}}",
+        "type": "string"
+      }
+    ]
+  },
+  "item": [
+    {
+      "name": "01 Lấy trạng thái trước khi đổi cấu hình",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/devices/{{device_id}}/state",
+        "description": "Lấy data.desired_version trong phản hồi và ghi vào biến expected_version trước khi gửi request 03."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });",
+              "pm.test(\"JSON response\", function () { pm.response.json(); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "02 Kêu còi 500 ms - gửi thủ công",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/devices/{{device_id}}/command",
+        "description": "Có tác động vật lý. HTTP 201 chỉ xác nhận tạo operation; đọc tiếp operation_id và tra trạng thái applied.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"cmd\": \"buzzer\",\n  \"arg\": \"500\",\n  \"request_id\": \"{{$guid}}\",\n  \"ttl_seconds\": 60\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.expect([201]).to.include(pm.response.code); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "03 Đặt rain_max - gửi thủ công",
+      "request": {
+        "method": "PUT",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": "{{base_url}}/devices/{{device_id}}/config",
+        "description": "expected_version cần là số JSON; đọc README để đặt đúng. Có thể thay đổi ngưỡng trên trạm; không dùng Runner cho collection này.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"rain_max\": 30,\n  \"expected_version\": {{expected_version}},\n  \"request_id\": \"{{$guid}}\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });",
+              "pm.test(\"JSON response\", function () { pm.response.json(); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "04 Tra kết quả operation",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/devices/{{device_id}}/operations/{{operation_id}}",
+        "description": ""
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });",
+              "pm.test(\"JSON response\", function () { pm.response.json(); });"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
